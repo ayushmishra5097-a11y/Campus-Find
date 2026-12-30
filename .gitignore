@@ -8,6 +8,7 @@ target/
 .env.*
 !.env.example
 data/*.tmp
+data/*.json
 sessions.json
 uploads/
 !uploads/.gitkeep

@@ -15,9 +15,8 @@ COPY --from=build /build/target/classes ./out
 COPY --from=build /build/dependencies ./lib
 COPY --from=build /build/public ./public
 
-# Preserve existing JSON records. Private/public upload files must use a persistent disk or external storage.
-COPY data ./data
-RUN mkdir -p ./uploads/items ./uploads/private
+# Records must be migrated to Neon before deployment. Uploaded files need persistent disk or external storage.
+RUN mkdir -p ./data ./uploads/items ./uploads/private
 
 ENV APP_ENV=prod HOST=0.0.0.0 PORT=8080
 EXPOSE 8080
