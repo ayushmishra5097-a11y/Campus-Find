@@ -10,6 +10,7 @@ CampusFind preserves JSON file persistence for local compatibility and supports 
 - `notifications`: student notification records
 - `abuse_reports`: suspicious listing reports
 - `campusfind_json_store`: deployed JSON snapshot mirror used by the current repository adapters
+- `campusfind_private_images`: private ID/claim evidence bytes, available only through the authorized application route
 
 ## Relationships
 

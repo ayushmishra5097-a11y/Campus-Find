@@ -131,9 +131,29 @@ All currently planned implementation phases are complete. Deployment requires re
 - Existing source data was not reinitialized.
 
 ## Remaining External Work
-- Connect a real GitHub repository and push.
-- Create the Neon database and run `db/schema.sql`.
-- Configure Neon `DATABASE_URL` in Render.
-- Configure production admin credentials and live email credentials.
-- Configure persistent external image storage if required beyond a Render persistent disk.
-- Configure and verify a public Render URL.
+- Create the Render Blueprint from GitHub and select its Free plan.
+- Configure Neon `DATABASE_URL` and production admin credentials in Render.
+- Create a Cloudinary free account and configure its three credentials in Render.
+- Run `migrate-to-neon.bat` locally with hidden Neon URL input before first production deploy.
+- Verify public item images and private evidence in the deployed service.
+- Configure live email credentials if real OTP delivery is required.
+- Verify the public Render URL and GitHub automatic deploy.
+
+## Deployment Follow-up: Privacy and Persistence
+
+### Completed
+- Removed local `data/*.json` files from Git tracking while retaining the local files.
+- Rewrote Git history and force-updated only `main` with user approval; verified those JSON paths are no longer reachable from Git refs.
+- Set up Cloudinary for public production item photos and Neon BYTEA storage for private evidence.
+- Added `migrate-to-neon.bat` for one-time, hidden-input migration of local JSON records and private legacy images.
+- Configured the Render Blueprint for a single Free Docker web service, health checks, and commit-triggered automatic deploys.
+- Pushed the latest configuration and code to `main`.
+
+### Verification
+- `run-tests.bat`: 7 assertions passed, including validation against MIME-spoofed image bytes.
+- Local `/health`: `200 OK`.
+- Docker and Maven are not installed locally; the Render Docker build has not yet been executed.
+- Cloudinary uploads and Neon writes were not integration-tested because no credentials were provided to the workspace.
+
+## Current Next Step
+Create a Cloudinary free account (do not upgrade), then use Render's **New → Blueprint** flow for the GitHub `main` branch. Keep all API/database secrets inside Render environment prompts; do not send them in chat.

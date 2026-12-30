@@ -25,10 +25,11 @@ Do not commit `.env`, passwords, database URLs, or private uploads.
 4. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
 5. Set `DATABASE_URL` to the Neon URL.
 6. Configure `EMAIL_PROVIDER` and provider credentials for live OTP email.
-7. Optionally attach a Render persistent disk and mount it at `/app/data` and `/app/uploads`.
+7. Leave the instance on the Free plan; the Render Blueprint configures Cloudinary for public item photos and Neon for private evidence.
+8. Add the Cloudinary cloud name, API key, and API secret as the three `CLOUDINARY_*` environment values when prompted.
 
 Render automatically rebuilds and redeploys after GitHub pushes.
 
-The application stores JSON repository snapshots in Neon when `DATABASE_URL` is set. The local records in `data/*.json` are intentionally ignored by Git and are not included in the Docker image. Run an explicit migration/import into Neon before expecting existing local accounts and reports on the hosted site.
+The application stores JSON repository snapshots in Neon when `DATABASE_URL` is set. The local records in `data/*.json` are intentionally ignored by Git and are not included in the Docker image. Before deploying, run `migrate-to-neon.bat` once from this project folder. It prompts for the Neon URL with hidden input and verifies that the local users, items, and claims have been copied to Neon. Do not share that URL or paste it into chat.
 
-Uploaded images are stored on local disk by the current storage adapter. A free Render filesystem is ephemeral, so images do not persist across redeploys unless a persistent disk or an external image-storage adapter is configured. Do not select a paid disk or provider without reviewing its price first.
+Public item photos are sent directly from the Java server to Cloudinary. Private ID and claim evidence is stored in Neon PostgreSQL and remains protected by the application authorization route. Set `STORAGE_PROVIDER=cloudinary` and add the Cloudinary secrets in Render. The Cloudinary secret must never be committed or pasted into chat.

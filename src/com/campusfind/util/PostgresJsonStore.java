@@ -60,6 +60,46 @@ public final class PostgresJsonStore {
         }
     }
 
+    public static void writePrivateImage(String databaseUrl, String key, String contentType, byte[] bytes) throws Exception {
+        try (Connection connection = open(databaseUrl);
+             Statement statement = connection.createStatement()) {
+            statement.executeUpdate(
+                    "CREATE TABLE IF NOT EXISTS campusfind_private_images (" +
+                    "image_key TEXT PRIMARY KEY, content_type TEXT NOT NULL, image_bytes BYTEA NOT NULL, " +
+                    "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
+            );
+        }
+        try (Connection connection = open(databaseUrl);
+             PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO campusfind_private_images(image_key, content_type, image_bytes, updated_at) " +
+                     "VALUES (?, ?, ?, NOW()) ON CONFLICT(image_key) DO UPDATE SET " +
+                     "content_type = EXCLUDED.content_type, image_bytes = EXCLUDED.image_bytes, updated_at = NOW()")) {
+            statement.setString(1, key);
+            statement.setString(2, contentType);
+            statement.setBytes(3, bytes);
+            statement.executeUpdate();
+        }
+    }
+
+    public static byte[] readPrivateImage(String databaseUrl, String key) throws Exception {
+        try (Connection connection = open(databaseUrl);
+             Statement statement = connection.createStatement()) {
+            statement.executeUpdate(
+                    "CREATE TABLE IF NOT EXISTS campusfind_private_images (" +
+                    "image_key TEXT PRIMARY KEY, content_type TEXT NOT NULL, image_bytes BYTEA NOT NULL, " +
+                    "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
+            );
+        }
+        try (Connection connection = open(databaseUrl);
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT image_bytes FROM campusfind_private_images WHERE image_key = ?")) {
+            statement.setString(1, key);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? result.getBytes(1) : null;
+            }
+        }
+    }
+
     private static Connection open(String databaseUrl) throws Exception {
         Class.forName("org.postgresql.Driver");
         return DriverManager.getConnection(databaseUrl);

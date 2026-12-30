@@ -91,7 +91,9 @@ docker build -t campusfind .
 docker run --rm -p 8080:8080 -e APP_ENV=prod campusfind
 ```
 
-Set `DATABASE_URL` to a Neon PostgreSQL connection URL for database-backed repository snapshots. Mount persistent storage at `/app/data` and `/app/uploads` if local JSON and uploaded files are required.
+Set `DATABASE_URL` to a Neon PostgreSQL connection URL for database-backed repository snapshots and private evidence. For persistent public item photos, set `STORAGE_PROVIDER=cloudinary` and configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in Render.
+
+To copy local records to Neon without adding them to GitHub, run `migrate-to-neon.bat` once. It requests the connection URL through hidden PowerShell input and verifies the migrated collections.
 
 Additional guides:
 

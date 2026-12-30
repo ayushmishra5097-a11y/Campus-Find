@@ -10,6 +10,7 @@ import com.campusfind.server.CampusFindServer;
 import com.campusfind.service.AbuseReportService;
 import com.campusfind.service.AuthService;
 import com.campusfind.service.ClaimService;
+import com.campusfind.service.CloudinaryStorageService;
 import com.campusfind.service.DevEmailService;
 import com.campusfind.service.EmailService;
 import com.campusfind.service.HttpsEmailService;
@@ -19,8 +20,13 @@ import com.campusfind.service.MatchingService;
 import com.campusfind.service.NotificationService;
 import com.campusfind.service.StorageService;
 import com.campusfind.util.SeedDataLoader;
+import com.campusfind.util.PostgresJsonStore;
+import com.campusfind.util.SimpleJson;
 
 import java.nio.file.Path;
+import java.nio.file.Files;
+import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Entry point for the CampusFind Core Java web application.
@@ -29,7 +35,8 @@ import java.nio.file.Path;
 public class Main {
     public static void main(String[] args) {
         AppConfig config = AppConfig.load();
-        if (args.length > 0) {
+        boolean migrateOnly = args.length > 0 && "--migrate-data".equals(args[0]);
+        if (args.length > 0 && !migrateOnly) {
             try {
                 System.setProperty("PORT", args[0]);
             } catch (Exception ignored) {}
@@ -45,13 +52,20 @@ public class Main {
             FileNotificationRepository notifRepo = new FileNotificationRepository(dataDir.resolve("notifications.json"));
             FileAbuseReportRepository abuseRepo = new FileAbuseReportRepository(dataDir.resolve("abuse_reports.json"));
 
+            if (migrateOnly) {
+                verifyDataMigration(config);
+                return;
+            }
+
             // 2. Seed demo items ONLY in dev mode when empty
             if (config.shouldSeedDemoData()) {
                 SeedDataLoader.seedIfEmpty(itemRepo, claimRepo);
             }
 
             // 3. Pluggable infrastructure adapters
-            StorageService storageService = new LocalStorageService(config.getUploadsDir());
+            StorageService storageService = "cloudinary".equals(config.getStorageProvider())
+                    ? new CloudinaryStorageService(config)
+                    : new LocalStorageService(config.getUploadsDir());
             EmailService emailService = "https".equals(config.getEmailProvider()) || "resend".equals(config.getEmailProvider())
                     ? new HttpsEmailService(config)
                     : new DevEmailService();
@@ -81,5 +95,62 @@ public class Main {
             e.printStackTrace();
             System.exit(1);
         }
+    }
+
+    private static void verifyDataMigration(AppConfig config) throws Exception {
+        String databaseUrl = config.getDatabaseUrl();
+        if (databaseUrl.isBlank()) {
+            throw new IllegalStateException("Set DATABASE_URL before migrating local records.");
+        }
+        for (String key : new String[]{"users", "items", "claims"}) {
+            String migrated = PostgresJsonStore.read(databaseUrl, key);
+            if (migrated == null) {
+                throw new IllegalStateException("Local " + key + ".json was not migrated to Neon.");
+            }
+            int recordCount = SimpleJson.parseArray(migrated).size();
+            System.out.println("[CampusFind] Verified " + recordCount + " " + key + " records in Neon.");
+        }
+        migrateLegacyPrivateImages(config.getUploadsDir(), databaseUrl);
+    }
+
+    private static void migrateLegacyPrivateImages(Path uploadsDir, String databaseUrl) throws Exception {
+        Path legacyRoot = uploadsDir.toAbsolutePath().normalize();
+        Path privateDir = legacyRoot.resolve("private");
+        int migrated = 0;
+        for (Path directory : new Path[]{legacyRoot, privateDir}) {
+            if (!Files.isDirectory(directory)) continue;
+            try (Stream<Path> paths = Files.list(directory)) {
+                for (Path path : paths.filter(Files::isRegularFile).toList()) {
+                    String extension = path.getFileName().toString().toLowerCase();
+                    int dot = extension.lastIndexOf('.');
+                    extension = dot >= 0 ? extension.substring(dot + 1) : "";
+                    if (!Set.of("jpg", "jpeg", "png", "webp", "gif").contains(extension)) continue;
+                    long size = Files.size(path);
+                    if (size == 0 || size > 5L * 1024L * 1024L) {
+                        throw new IllegalStateException("Private image has an invalid size: " + path.getFileName());
+                    }
+                    String key = directory.equals(privateDir)
+                            ? "/api/files/private/" + path.getFileName()
+                            : "/uploads/" + path.getFileName();
+                    PostgresJsonStore.writePrivateImage(
+                            databaseUrl,
+                            key,
+                            imageContentType(extension),
+                            Files.readAllBytes(path)
+                    );
+                    migrated++;
+                }
+            }
+        }
+        System.out.println("[CampusFind] Migrated " + migrated + " local private images to Neon.");
+    }
+
+    private static String imageContentType(String extension) {
+        return switch (extension) {
+            case "png" -> "image/png";
+            case "webp" -> "image/webp";
+            case "gif" -> "image/gif";
+            default -> "image/jpeg";
+        };
     }
 }

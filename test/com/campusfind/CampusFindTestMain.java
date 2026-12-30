@@ -4,6 +4,8 @@ import com.campusfind.model.LostItem;
 import com.campusfind.model.FoundItem;
 import com.campusfind.model.ItemCategory;
 import com.campusfind.model.CampusLocation;
+import com.campusfind.exception.ValidationException;
+import com.campusfind.service.LocalStorageService;
 import com.campusfind.repository.FileItemRepository;
 import com.campusfind.service.MatchingService;
 import com.campusfind.util.SecurityUtil;
@@ -21,6 +23,7 @@ public class CampusFindTestMain {
         testPasswordHashing();
         testMatchingAlgorithm();
         testJsonRoundTrip();
+        testImageContentValidation();
         System.out.println("PASS: " + assertions + " CampusFind assertions");
     }
 
@@ -71,6 +74,22 @@ public class CampusFindTestMain {
         Map<String, Object> parsed = SimpleJson.parseObject(SimpleJson.stringify(input));
         check("Wallet".equals(SimpleJson.str(parsed, "title")), "SimpleJson must preserve string values");
         check("OPEN".equals(SimpleJson.str(parsed, "status")), "SimpleJson must preserve status values");
+    }
+
+    private static void testImageContentValidation() throws Exception {
+        Path temp = Files.createTempDirectory("campusfind-image-test");
+        LocalStorageService storage = new LocalStorageService(temp);
+        boolean rejected = false;
+        try {
+            storage.savePrivateEvidence("data:image/png;base64,SGVsbG8=");
+        } catch (ValidationException e) {
+            rejected = true;
+        } finally {
+            Files.deleteIfExists(temp.resolve("private"));
+            Files.deleteIfExists(temp.resolve("items"));
+            Files.deleteIfExists(temp);
+        }
+        check(rejected, "image MIME declarations must not bypass binary signature validation");
     }
 
     private static void check(boolean condition, String message) {

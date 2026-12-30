@@ -3,6 +3,9 @@ services:
     name: campusfind
     runtime: docker
     dockerfilePath: ./Dockerfile
+    branch: main
+    plan: free
+    autoDeployTrigger: commit
     healthCheckPath: /health
     envVars:
       - key: APP_ENV
@@ -31,3 +34,11 @@ services:
         sync: false
       - key: EMAIL_PROVIDER
         value: dev
+      - key: STORAGE_PROVIDER
+        value: cloudinary
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false

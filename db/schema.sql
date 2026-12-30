@@ -74,6 +74,13 @@ CREATE TABLE IF NOT EXISTS abuse_reports (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS campusfind_private_images (
+  image_key TEXT PRIMARY KEY,
+  content_type VARCHAR(80) NOT NULL,
+  image_bytes BYTEA NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
 CREATE INDEX IF NOT EXISTS idx_items_category ON items(category);
 CREATE INDEX IF NOT EXISTS idx_items_location ON items(location);

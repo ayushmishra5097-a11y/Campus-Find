@@ -37,3 +37,5 @@ Registration requires OTP verification. Passwords use PBKDF2WithHmacSHA256 with 
 ## Database behavior
 
 The default storage is the existing JSON files. When `DATABASE_URL` points to Neon/PostgreSQL, `JsonFileStore` mirrors JSON snapshots into `campusfind_json_store` and can read them back. The included `db/schema.sql` documents normalized target tables and indexes.
+
+In the production `cloudinary` storage mode, public item photos are sent to Cloudinary with a signed upload request. Private ID and claim evidence is stored in the `campusfind_private_images` PostgreSQL table and is fetched only through the authenticated private-file route.

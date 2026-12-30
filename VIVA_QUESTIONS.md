@@ -40,3 +40,4 @@
 38. **How is Neon used?** `DATABASE_URL` mirrors repository snapshots into PostgreSQL.
 39. **How is Render deployment handled?** One Docker image serves frontend and API on `PORT`.
 40. **Why can `/health` remain public?** It contains only service status and is useful for health checks.
+41. **How are production images persisted?** Public listing photos go to Cloudinary; private evidence is stored in Neon and served only after authorization.

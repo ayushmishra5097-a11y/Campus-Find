@@ -127,6 +127,9 @@ public final class AppConfig {
     public String getEmailApiUrl() { return get("EMAIL_API_URL", "email.apiUrl", "https://api.resend.com/emails"); }
 
     public String getStorageProvider() { return get("STORAGE_PROVIDER", "storage.provider", "local").toLowerCase(); }
+    public String getCloudinaryCloudName() { return get("CLOUDINARY_CLOUD_NAME", "storage.cloudinary.cloudName", ""); }
+    public String getCloudinaryApiKey() { return get("CLOUDINARY_API_KEY", "storage.cloudinary.apiKey", ""); }
+    public String getCloudinaryApiSecret() { return get("CLOUDINARY_API_SECRET", "storage.cloudinary.apiSecret", ""); }
     public String getR2Endpoint() { return get("R2_ENDPOINT", "storage.r2.endpoint", ""); }
     public String getR2Bucket() { return get("R2_BUCKET", "storage.r2.bucket", ""); }
     public String getR2PublicUrl() { return get("R2_PUBLIC_URL", "storage.r2.publicUrl", ""); }
