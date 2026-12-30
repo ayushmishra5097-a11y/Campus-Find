@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: campusfind
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: prod
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: 8080
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: DATA_DIR
+        value: /app/data
+      - key: UPLOADS_DIR
+        value: /app/uploads
+      - key: PUBLIC_DIR
+        value: /app/public
+      - key: SEED_DEMO_DATA
+        value: false
+      - key: ALLOW_DEMO_OTP
+        value: false
+      - key: COOKIE_SECURE
+        value: true
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: EMAIL_PROVIDER
+        value: dev

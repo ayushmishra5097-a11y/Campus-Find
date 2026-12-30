@@ -1,0 +1,559 @@
+package com.campusfind.server;
+
+import com.campusfind.config.AppConfig;
+import com.campusfind.exception.CampusFindException;
+import com.campusfind.model.AbuseReport;
+import com.campusfind.model.CampusLocation;
+import com.campusfind.model.Claim;
+import com.campusfind.model.Item;
+import com.campusfind.model.ItemCategory;
+import com.campusfind.model.ItemStatus;
+import com.campusfind.model.MatchSuggestion;
+import com.campusfind.model.Notification;
+import com.campusfind.model.User;
+import com.campusfind.service.AbuseReportService;
+import com.campusfind.service.AuthService;
+import com.campusfind.service.ClaimService;
+import com.campusfind.service.ItemService;
+import com.campusfind.service.MatchingService;
+import com.campusfind.service.NotificationService;
+import com.campusfind.service.StorageService;
+import com.campusfind.util.SimpleJson;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * RESTful API Controller with security headers, cookie + Bearer auth,
+ * Origin CSRF check, paginated search, handover confirmation, notifications,
+ * student identity approval, abuse reports, and authorized private file serving.
+ */
+public class ApiHandler implements HttpHandler {
+    private static final int MAX_BODY_BYTES = 12 * 1024 * 1024;
+    private static final String SESSION_COOKIE = "cf_session";
+
+    private final AppConfig config;
+    private final AuthService authService;
+    private final ItemService itemService;
+    private final ClaimService claimService;
+    private final MatchingService matchingService;
+    private final NotificationService notificationService;
+    private final AbuseReportService abuseService;
+    private final StorageService storageService;
+
+    public ApiHandler(AppConfig config,
+                      AuthService authService,
+                      ItemService itemService,
+                      ClaimService claimService,
+                      MatchingService matchingService,
+                      NotificationService notificationService,
+                      AbuseReportService abuseService,
+                      StorageService storageService) {
+        this.config = config;
+        this.authService = authService;
+        this.itemService = itemService;
+        this.claimService = claimService;
+        this.matchingService = matchingService;
+        this.notificationService = notificationService;
+        this.abuseService = abuseService;
+        this.storageService = storageService;
+    }
+
+    @Override
+    public void handle(HttpExchange exchange) throws IOException {
+        addSecurityHeaders(exchange);
+        try {
+            String method = exchange.getRequestMethod().toUpperCase();
+            String path = exchange.getRequestURI().getPath();
+            Map<String, String> query = parseQuery(exchange.getRequestURI().getRawQuery());
+            String token = extractSessionToken(exchange);
+
+            // Lightweight CSRF Origin check on mutating requests using cookie auth
+            if (isMutating(method) && !isValidOrigin(exchange)) {
+                sendJson(exchange, 403, Map.of("error", "Cross-origin request blocked."));
+                return;
+            }
+
+            // ==================== PUBLIC ====================
+            if ("GET".equals(method) && "/api/meta".equals(path)) {
+                sendJson(exchange, 200, buildMetaResponse());
+                return;
+            }
+            if ("GET".equals(method) && "/api/stats".equals(path)) {
+                sendJson(exchange, 200, itemService.getStats(
+                        claimService.countPendingClaims(),
+                        authService.countRegisteredStudents()
+                ));
+                return;
+            }
+
+            // ==================== AUTH ====================
+            if ("POST".equals(method) && "/api/auth/send-otp".equals(path)) {
+                Map<String, Object> body = readJsonObject(exchange);
+                sendJson(exchange, 200, authService.sendEmailOtp(SimpleJson.str(body, "email")));
+                return;
+            }
+            if ("POST".equals(method) && "/api/auth/verify-otp".equals(path)) {
+                Map<String, Object> body = readJsonObject(exchange);
+                sendJson(exchange, 200, authService.verifyEmailOtp(
+                        SimpleJson.str(body, "email"),
+                        SimpleJson.str(body, "code")
+                ));
+                return;
+            }
+            if ("POST".equals(method) && "/api/auth/register".equals(path)) {
+                Map<String, Object> body = readJsonObject(exchange);
+                Map<String, Object> res = authService.registerStudent(body);
+                setSessionCookie(exchange, String.valueOf(res.get("token")));
+                sendJson(exchange, 201, res);
+                return;
+            }
+            if ("POST".equals(method) && "/api/auth/login".equals(path)) {
+                Map<String, Object> body = readJsonObject(exchange);
+                String clientIp = exchange.getRemoteAddress() != null
+                        ? exchange.getRemoteAddress().getAddress().getHostAddress() : "local";
+                Map<String, Object> res = authService.login(
+                        SimpleJson.str(body, "email"),
+                        SimpleJson.str(body, "password"),
+                        clientIp
+                );
+                setSessionCookie(exchange, String.valueOf(res.get("token")));
+                sendJson(exchange, 200, res);
+                return;
+            }
+            if ("POST".equals(method) && "/api/auth/logout".equals(path)) {
+                authService.logout(token);
+                clearSessionCookie(exchange);
+                sendJson(exchange, 200, Map.of("message", "Signed out safely."));
+                return;
+            }
+            if ("GET".equals(method) && "/api/auth/me".equals(path)) {
+                User user = authService.requireUser(token);
+                Map<String, Object> res = new LinkedHashMap<>();
+                res.put("user", user.toPublicMap());
+                res.put("unreadNotifications", notificationService.countUnread(user.getId()));
+                sendJson(exchange, 200, res);
+                return;
+            }
+            if ("PUT".equals(method) && "/api/profile".equals(path)) {
+                User user = authService.requireUser(token);
+                Map<String, Object> body = readJsonObject(exchange);
+                User updated = authService.updateProfile(user, body);
+                sendJson(exchange, 200, Map.of("user", updated.toPublicMap(), "message", "Profile updated."));
+                return;
+            }
+
+            // ==================== PRIVATE AUTHORIZED FILES ====================
+            if ("GET".equals(method) && path.startsWith("/api/files/private/")) {
+                User user = authService.requireUser(token);
+                if (!claimService.canUserAccessPrivateFile(path, user)) {
+                    sendJson(exchange, 403, Map.of("error", "You do not have permission to view this private file."));
+                    return;
+                }
+                servePrivateFile(exchange, path);
+                return;
+            }
+
+            // ==================== NOTIFICATIONS ====================
+            if ("GET".equals(method) && "/api/notifications".equals(path)) {
+                User user = authService.requireUser(token);
+                List<Map<String, Object>> list = notificationService.getForUser(user.getId()).stream()
+                        .map(Notification::toMap)
+                        .toList();
+                sendJson(exchange, 200, Map.of(
+                        "notifications", list,
+                        "unreadCount", notificationService.countUnread(user.getId())
+                ));
+                return;
+            }
+            if ("POST".equals(method) && "/api/notifications/read-all".equals(path)) {
+                User user = authService.requireUser(token);
+                int count = notificationService.markAllRead(user.getId());
+                sendJson(exchange, 200, Map.of("updated", count, "message", "All notifications marked as read."));
+                return;
+            }
+            if ("POST".equals(method) && path.startsWith("/api/notifications/") && path.endsWith("/read")) {
+                User user = authService.requireUser(token);
+                String id = path.substring("/api/notifications/".length(), path.length() - "/read".length());
+                Notification n = notificationService.markRead(id, user);
+                sendJson(exchange, 200, Map.of("notification", n.toMap()));
+                return;
+            }
+
+            // ==================== MATCHES & MY REPORTS ====================
+            if ("GET".equals(method) && "/api/matches".equals(path)) {
+                authService.requireUser(token);
+                List<Map<String, Object>> list = matchingService.findTopMatches(35).stream()
+                        .map(MatchSuggestion::toMap)
+                        .toList();
+                sendJson(exchange, 200, Map.of("matches", list));
+                return;
+            }
+
+            if ("GET".equals(method) && "/api/my/activity".equals(path)) {
+                User user = authService.requireUser(token);
+                List<Map<String, Object>> myItems = itemService.findByOwner(user.getId()).stream()
+                        .map(i -> i.toPublicMap(true))
+                        .toList();
+                List<Map<String, Object>> myClaims = claimService.getClaimsSubmittedBy(user.getId()).stream()
+                        .map(c -> c.toPublicMap(true))
+                        .toList();
+                List<Map<String, Object>> incomingClaims = claimService.getClaimsOnItemsOwnedBy(user.getId()).stream()
+                        .map(c -> c.toPublicMap(true))
+                        .toList();
+
+                Map<String, Object> res = new LinkedHashMap<>();
+                res.put("myItems", myItems);
+                res.put("myClaims", myClaims);
+                res.put("incomingClaims", incomingClaims);
+                sendJson(exchange, 200, res);
+                return;
+            }
+
+            // ==================== ITEMS (PAGINATED SEARCH & CREATE) ====================
+            if ("/api/items".equals(path)) {
+                User user = authService.requireUser(token);
+                if ("GET".equals(method)) {
+                    int page = parseIntOr(query.get("page"), 1);
+                    int size = parseIntOr(query.get("size"), 12);
+                    Map<String, Object> paged = itemService.searchItemsPaginated(
+                            query.get("type"),
+                            query.get("status"),
+                            query.get("category"),
+                            query.get("location"),
+                            query.get("q"),
+                            query.get("sort"),
+                            page,
+                            size,
+                            user
+                    );
+                    sendJson(exchange, 200, paged);
+                    return;
+                }
+                if ("POST".equals(method)) {
+                    Map<String, Object> body = readJsonObject(exchange);
+                    Item created = itemService.createItem(body, user);
+                    sendJson(exchange, 201, Map.of(
+                            "item", created.toPublicMap(true),
+                            "message", "Report published successfully!"
+                    ));
+                    return;
+                }
+            }
+
+            if (path.startsWith("/api/items/")) {
+                User user = authService.requireUser(token);
+                String remainder = path.substring("/api/items/".length());
+                String[] parts = remainder.split("/");
+                String itemId = parts[0];
+
+                if (parts.length == 1) {
+                    if ("GET".equals(method)) {
+                        Item item = itemService.getById(itemId);
+                        boolean authorized = itemService.isOwnerOrAdmin(item, user);
+                        List<Map<String, Object>> claims = claimService.getClaimsForItem(itemId).stream()
+                                .map(c -> {
+                                    boolean isOwnClaim = user.getId().equals(c.getClaimantUserId());
+                                    boolean showFull = authorized || isOwnClaim || "APPROVED".equals(c.getStatus().name());
+                                    return c.toPublicMap(showFull);
+                                })
+                                .toList();
+                        boolean approvedClaimant = claims.stream()
+                                .anyMatch(c -> user.getId().equals(String.valueOf(c.get("claimantUserId")))
+                                        && ("AWAITING_HANDOVER".equals(c.get("status")) || "APPROVED".equals(c.get("status"))));
+                        List<Map<String, Object>> matches = matchingService.findMatchesForItem(item).stream()
+                                .map(MatchSuggestion::toMap)
+                                .toList();
+
+                        Map<String, Object> payload = new LinkedHashMap<>();
+                        payload.put("item", item.toPublicMap(authorized || approvedClaimant));
+                        payload.put("authorized", authorized);
+                        payload.put("isOwner", user.getId().equals(item.getOwnerUserId()));
+                        payload.put("claims", claims);
+                        payload.put("matches", matches);
+                        sendJson(exchange, 200, payload);
+                        return;
+                    }
+                    if ("PUT".equals(method)) {
+                        Map<String, Object> body = readJsonObject(exchange);
+                        Item updated = itemService.updateItem(itemId, body, user);
+                        sendJson(exchange, 200, Map.of(
+                                "item", updated.toPublicMap(true),
+                                "message", "Report updated successfully."
+                        ));
+                        return;
+                    }
+                    if ("DELETE".equals(method)) {
+                        itemService.deleteItem(itemId, user);
+                        sendJson(exchange, 200, Map.of("message", "Item deleted successfully."));
+                        return;
+                    }
+                }
+
+                if (parts.length == 2 && "claims".equals(parts[1]) && "POST".equals(method)) {
+                    Map<String, Object> body = readJsonObject(exchange);
+                    Claim claim = claimService.submitClaim(itemId, body, user);
+                    sendJson(exchange, 201, Map.of(
+                            "claim", claim.toPublicMap(true),
+                            "message", "Ownership proof submitted! You will be notified once reviewed."
+                    ));
+                    return;
+                }
+
+                if (parts.length == 2 && "report-abuse".equals(parts[1]) && "POST".equals(method)) {
+                    Map<String, Object> body = readJsonObject(exchange);
+                    AbuseReport report = abuseService.submit(itemId, body, user);
+                    sendJson(exchange, 201, Map.of(
+                            "report", report.toMap(),
+                            "message", "Thank you. Campus Admin has received your report."
+                    ));
+                    return;
+                }
+            }
+
+            // ==================== CLAIMS WORKFLOW ====================
+            if (path.startsWith("/api/claims/") && "POST".equals(method)) {
+                User user = authService.requireUser(token);
+                String[] parts = path.substring("/api/claims/".length()).split("/");
+                if (parts.length == 2) {
+                    String claimId = parts[0];
+                    String action = parts[1];
+                    Map<String, Object> body = readJsonObject(exchange);
+
+                    if ("add-evidence".equals(action)) {
+                        Claim updated = claimService.addMoreEvidence(claimId, body, user);
+                        sendJson(exchange, 200, Map.of(
+                                "claim", updated.toPublicMap(true),
+                                "message", "Additional evidence submitted for review."
+                        ));
+                        return;
+                    }
+                    if ("confirm-handover".equals(action)) {
+                        Claim updated = claimService.confirmHandover(claimId, user, SimpleJson.str(body, "code"));
+                        sendJson(exchange, 200, Map.of(
+                                "claim", updated.toPublicMap(true),
+                                "message", "Handover confirmed! Item is now marked as RETURNED."
+                        ));
+                        return;
+                    }
+                    if ("approve".equals(action) || "reject".equals(action) || "request-info".equals(action)) {
+                        Claim updated = claimService.reviewClaim(claimId, user, action, SimpleJson.str(body, "note"));
+                        String msg = switch (action) {
+                            case "approve" -> "Proof approved! Share handover confirmation when the owner picks up the item.";
+                            case "request-info" -> "Requested additional evidence from the claimant.";
+                            default -> "Claim rejected.";
+                        };
+                        sendJson(exchange, 200, Map.of("claim", updated.toPublicMap(true), "message", msg));
+                        return;
+                    }
+                }
+            }
+
+            // ==================== ADMIN ENDPOINTS ====================
+            if (path.startsWith("/api/admin/")) {
+                authService.requireAdmin(token);
+                if ("GET".equals(method) && "/api/admin/claims".equals(path)) {
+                    List<Map<String, Object>> list = claimService.getAllClaims().stream()
+                            .map(c -> c.toPublicMap(true))
+                            .toList();
+                    sendJson(exchange, 200, Map.of("claims", list));
+                    return;
+                }
+                if ("GET".equals(method) && "/api/admin/students".equals(path)) {
+                    List<Map<String, Object>> list = authService.listAllStudents().stream()
+                            .map(User::toPublicMap)
+                            .toList();
+                    sendJson(exchange, 200, Map.of("students", list));
+                    return;
+                }
+                if ("POST".equals(method) && path.startsWith("/api/admin/students/")) {
+                    String[] parts = path.substring("/api/admin/students/".length()).split("/");
+                    if (parts.length == 2 && ("approve".equals(parts[1]) || "reject".equals(parts[1]))) {
+                        Map<String, Object> body = readJsonObject(exchange);
+                        User updated = authService.reviewStudentIdentity(
+                                parts[0],
+                                "approve".equals(parts[1]),
+                                SimpleJson.str(body, "note")
+                        );
+                        sendJson(exchange, 200, Map.of(
+                                "student", updated.toPublicMap(),
+                                "message", "Student verification status updated."
+                        ));
+                        return;
+                    }
+                }
+                if ("GET".equals(method) && "/api/admin/abuse-reports".equals(path)) {
+                    List<Map<String, Object>> list = abuseService.listAll().stream()
+                            .map(AbuseReport::toMap)
+                            .toList();
+                    sendJson(exchange, 200, Map.of("reports", list));
+                    return;
+                }
+                if ("POST".equals(method) && path.startsWith("/api/admin/abuse-reports/")) {
+                    String[] parts = path.substring("/api/admin/abuse-reports/".length()).split("/");
+                    if (parts.length == 2 && "status".equals(parts[1])) {
+                        Map<String, Object> body = readJsonObject(exchange);
+                        AbuseReport updated = abuseService.updateStatus(parts[0], SimpleJson.str(body, "status"));
+                        sendJson(exchange, 200, Map.of("report", updated.toMap(), "message", "Abuse report updated."));
+                        return;
+                    }
+                }
+            }
+
+            sendJson(exchange, 404, Map.of("error", "API endpoint not found: " + method + " " + path));
+
+        } catch (CampusFindException e) {
+            sendJson(exchange, e.getStatusCode(), Map.of("error", e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            sendJson(exchange, 400, Map.of("error", "Invalid request data: " + e.getMessage()));
+        } catch (Exception e) {
+            e.printStackTrace();
+            sendJson(exchange, 500, Map.of("error", "Internal server error."));
+        }
+    }
+
+    private void servePrivateFile(HttpExchange exchange, String path) throws IOException {
+        Path file = storageService.resolveLocalFile(path);
+        if (file == null || !Files.exists(file) || Files.isDirectory(file)) {
+            sendJson(exchange, 404, Map.of("error", "File not found."));
+            return;
+        }
+        String name = file.getFileName().toString().toLowerCase();
+        String ct = name.endsWith(".png") ? "image/png"
+                : name.endsWith(".webp") ? "image/webp"
+                : name.endsWith(".gif") ? "image/gif"
+                : "image/jpeg";
+        byte[] bytes = Files.readAllBytes(file);
+        exchange.getResponseHeaders().set("Content-Type", ct);
+        exchange.getResponseHeaders().set("Cache-Control", "private, no-store");
+        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.getResponseBody().write(bytes);
+        exchange.getResponseBody().close();
+    }
+
+    private Map<String, Object> buildMetaResponse() {
+        List<Map<String, String>> categories = Arrays.stream(ItemCategory.values())
+                .map(c -> Map.of("value", c.name(), "label", c.getDisplayName()))
+                .toList();
+        List<Map<String, String>> locations = Arrays.stream(CampusLocation.values())
+                .map(l -> Map.of("value", l.name(), "label", l.getDisplayName()))
+                .toList();
+        List<Map<String, String>> statuses = Arrays.stream(ItemStatus.values())
+                .map(s -> Map.of("value", s.name(), "label", s.getLabel()))
+                .toList();
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("categories", categories);
+        meta.put("locations", locations);
+        meta.put("statuses", statuses);
+        meta.put("env", config.getEnv());
+        meta.put("demoMode", config.shouldSeedDemoData());
+        return meta;
+    }
+
+    private void addSecurityHeaders(HttpExchange exchange) {
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.getResponseHeaders().set("X-Frame-Options", "DENY");
+        exchange.getResponseHeaders().set("Referrer-Policy", "strict-origin-when-cross-origin");
+        exchange.getResponseHeaders().set("X-Robots-Tag", "noindex, nofollow");
+    }
+
+    private boolean isMutating(String method) {
+        return "POST".equals(method) || "PUT".equals(method) || "DELETE".equals(method) || "PATCH".equals(method);
+    }
+
+    private boolean isValidOrigin(HttpExchange exchange) {
+        // Bearer tokens are not auto-attached by browsers so CSRF doesn't apply
+        String auth = exchange.getRequestHeaders().getFirst("Authorization");
+        if (auth != null && auth.startsWith("Bearer ")) return true;
+        String origin = exchange.getRequestHeaders().getFirst("Origin");
+        if (origin == null || origin.isBlank()) return true;
+        String host = exchange.getRequestHeaders().getFirst("Host");
+        if (origin.startsWith(config.getPublicBaseUrl())) return true;
+        return host != null && (origin.equals("http://" + host) || origin.equals("https://" + host));
+    }
+
+    private String extractSessionToken(HttpExchange exchange) {
+        String auth = exchange.getRequestHeaders().getFirst("Authorization");
+        if (auth != null && auth.startsWith("Bearer ")) {
+            return auth.substring("Bearer ".length()).trim();
+        }
+        String cookieHeader = exchange.getRequestHeaders().getFirst("Cookie");
+        if (cookieHeader != null) {
+            for (String part : cookieHeader.split(";")) {
+                String p = part.trim();
+                if (p.startsWith(SESSION_COOKIE + "=")) {
+                    return p.substring((SESSION_COOKIE + "=").length()).trim();
+                }
+            }
+        }
+        return "";
+    }
+
+    private void setSessionCookie(HttpExchange exchange, String token) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(SESSION_COOKIE).append("=").append(token)
+                .append("; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400");
+        if (config.isCookieSecure()) {
+            sb.append("; Secure");
+        }
+        exchange.getResponseHeaders().add("Set-Cookie", sb.toString());
+    }
+
+    private void clearSessionCookie(HttpExchange exchange) {
+        exchange.getResponseHeaders().add("Set-Cookie",
+                SESSION_COOKIE + "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    }
+
+    private Map<String, Object> readJsonObject(HttpExchange exchange) throws IOException {
+        byte[] bytes;
+        try (InputStream is = exchange.getRequestBody()) {
+            bytes = is.readNBytes(MAX_BODY_BYTES + 1);
+        }
+        if (bytes.length > MAX_BODY_BYTES) {
+            throw new com.campusfind.exception.ValidationException("Request payload too large (max 5 MB image).");
+        }
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        if (text.isBlank()) return new LinkedHashMap<>();
+        return SimpleJson.parseObject(text);
+    }
+
+    private Map<String, String> parseQuery(String rawQuery) {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isBlank()) return map;
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                String k = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8);
+                String v = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+                map.put(k, v);
+            }
+        }
+        return map;
+    }
+
+    private int parseIntOr(String val, int fallback) {
+        if (val == null || val.isBlank()) return fallback;
+        try { return Integer.parseInt(val.trim()); }
+        catch (NumberFormatException e) { return fallback; }
+    }
+
+    private void sendJson(HttpExchange exchange, int statusCode, Object data) throws IOException {
+        byte[] bytes = SimpleJson.stringify(data).getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.sendResponseHeaders(statusCode, bytes.length);
+        exchange.getResponseBody().write(bytes);
+        exchange.getResponseBody().close();
+    }
+}

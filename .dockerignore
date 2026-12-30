@@ -1,0 +1,16 @@
+.git
+.github
+out
+target
+.vscode
+*.log
+*.tmp
+uploads/private
+uploads/items
+uploads/*.png
+uploads/*.jpg
+uploads/*.jpeg
+uploads/*.gif
+uploads/*.webp
+AUDIT_REPORT.md
+EXPLAIN_TO_TEACHER.md

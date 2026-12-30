@@ -1,0 +1,10 @@
+package com.campusfind.exception;
+
+/**
+ * Thrown when user input fails validation (HTTP 400).
+ */
+public class ValidationException extends CampusFindException {
+    public ValidationException(String message) {
+        super(message, 400);
+    }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "CampusFind — College Lost & Found Portal",
+  "short_name": "CampusFind",
+  "description": "Verified college campus Lost & Found portal built in Core Java. Report lost items, upload photos of found items, and claim safely with ownership proof.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1e3a8a",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,0 +1,1018 @@
+/* CampusFind Website Frontend — Pure Vanilla JS + Session Auth + Core Java REST API */
+
+const CATEGORY_SVGS = {
+  ELECTRONICS: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>`,
+  BOOKS: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
+  ID_CARDS: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><path d="M13 10h5M13 14h4"/></svg>`,
+  KEYS: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.85 12.15 9.15-9.15M18 5l3 3M15 8l2 2"/></svg>`,
+  BOTTLES_BAGS: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M6 8h12l1 13H5L6 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>`,
+  STATIONERY: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 11h2M14 11h2M8 15h2M14 15h2M8 19h8"/></svg>`,
+  CLOTHING: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M6 4 2 8l3 3 2-1v10h10V10l2 1 3-3-4-4-3 2H9L6 4z"/></svg>`,
+  ACCESSORIES: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="6.5" cy="14.5" r="3.5"/><circle cx="17.5" cy="14.5" r="3.5"/><path d="M10 14.5h4M3 14.5V10a3 3 0 0 1 2-2.8M21 14.5V10a3 3 0 0 0-2-2.8"/></svg>`,
+  OTHER: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>`
+};
+
+const TOKEN_KEY = "campusfind_token";
+let sessionToken = localStorage.getItem(TOKEN_KEY) || "";
+let currentUser = null;
+let meta = { categories: [], locations: [], statuses: [] };
+let verifiedRegEmail = "";
+let regIdCardDataUrl = "";
+let reportImageDataUrl = "";
+let proofImageDataUrl = "";
+let activeDetailItemId = null;
+let editingItemId = null;
+let profileIdCardDataUrl = "";
+
+document.addEventListener("DOMContentLoaded", async () => {
+  bindEvents();
+  await Promise.all([loadMeta(), loadPublicStats()]);
+  await restoreSession();
+});
+
+function bindEvents() {
+  // Brand home
+  document.getElementById("brandHomeLink").addEventListener("click", (e) => {
+    if (currentUser) { e.preventDefault(); switchTab("browse"); }
+  });
+
+  // Open Login / Register modals
+  document.getElementById("btnOpenLogin").addEventListener("click", () => openAuthModal("login"));
+  document.getElementById("btnHeroLogin").addEventListener("click", () => openAuthModal("login"));
+  document.getElementById("btnOpenRegister").addEventListener("click", () => openAuthModal("register"));
+  document.getElementById("btnHeroRegister").addEventListener("click", () => openAuthModal("register"));
+
+  // Auth mode tabs
+  document.querySelectorAll(".auth-tab").forEach(btn => {
+    btn.addEventListener("click", () => setAuthMode(btn.dataset.authMode));
+  });
+
+  // Demo quick login
+  document.getElementById("btnDemoStudent").addEventListener("click", () => performLogin("student@campus.edu", "student123"));
+  document.getElementById("btnDemoAdmin").addEventListener("click", () => performLogin("admin@campus.edu", "admin123"));
+
+  // Login submit
+  document.getElementById("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await performLogin(
+      document.getElementById("loginEmail").value.trim(),
+      document.getElementById("loginPassword").value
+    );
+  });
+
+  // Register Step 1: Send OTP & Verify OTP
+  document.getElementById("btnSendOtp").addEventListener("click", sendOtp);
+  document.getElementById("btnVerifyOtp").addEventListener("click", verifyOtp);
+  document.getElementById("regIdCard").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    if (!f) { regIdCardDataUrl = ""; return; }
+    try { regIdCardDataUrl = await readFileAsDataUrl(f); }
+    catch (err) { showToast(err.message, "error"); e.target.value = ""; }
+  });
+  document.getElementById("registerForm").addEventListener("submit", completeRegistration);
+
+  // Logout
+  document.getElementById("btnLogout").addEventListener("click", logout);
+
+  document.getElementById("profileForm").addEventListener("submit", saveProfile);
+  document.getElementById("profileIdCard").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) { profileIdCardDataUrl = ""; return; }
+    try { profileIdCardDataUrl = await readFileAsDataUrl(file); }
+    catch (err) { showToast(err.message, "error"); e.target.value = ""; }
+  });
+
+  // Close modals
+  document.querySelectorAll("[data-close]").forEach(el => {
+    el.addEventListener("click", () => closeModal(el.dataset.close));
+  });
+
+  // Dashboard tabs
+  document.querySelectorAll(".tab").forEach(btn => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  // Report buttons
+  document.getElementById("btnReportLost").addEventListener("click", () => openReportModal("LOST"));
+  document.getElementById("btnReportFound").addEventListener("click", () => openReportModal("FOUND"));
+  document.getElementById("reportForm").addEventListener("submit", submitReport);
+
+  document.getElementById("reportImage").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    const preview = document.getElementById("reportImagePreview");
+    if (!file) { reportImageDataUrl = ""; preview.classList.add("hidden"); preview.innerHTML = ""; return; }
+    try {
+      reportImageDataUrl = await readFileAsDataUrl(file);
+      preview.innerHTML = `<img src="${reportImageDataUrl}" alt="Item preview" />`;
+      preview.classList.remove("hidden");
+    } catch (err) { showToast(err.message, "error"); e.target.value = ""; }
+  });
+
+  // Filters
+  ["searchInput", "filterType", "filterStatus", "filterCategory", "filterLocation"].forEach(id => {
+    const el = document.getElementById(id);
+    el.addEventListener(id === "searchInput" ? "input" : "change", loadItems);
+  });
+  document.getElementById("btnClearFilters").addEventListener("click", () => {
+    document.getElementById("searchInput").value = "";
+    document.getElementById("filterType").value = "ALL";
+    document.getElementById("filterStatus").value = "ALL";
+    document.getElementById("filterCategory").value = "ALL";
+    document.getElementById("filterLocation").value = "ALL";
+    loadItems();
+  });
+}
+
+// ---------- API Helper ----------
+async function apiFetch(url, options = {}) {
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  if (sessionToken) headers["Authorization"] = `Bearer ${sessionToken}`;
+  const res = await fetch(url, { ...options, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && sessionToken) {
+      clearSession();
+      renderAuthState();
+    }
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+// ---------- Session & Auth ----------
+async function restoreSession() {
+  if (!sessionToken) {
+    renderAuthState();
+    return;
+  }
+  try {
+    const { user } = await apiFetch("/api/auth/me");
+    currentUser = user;
+    renderAuthState();
+    await refreshDashboard();
+  } catch {
+    clearSession();
+    renderAuthState();
+  }
+}
+
+function renderAuthState() {
+  const loggedIn = Boolean(currentUser);
+  document.getElementById("guestNav").classList.toggle("hidden", loggedIn);
+  document.getElementById("authNav").classList.toggle("hidden", !loggedIn);
+  document.getElementById("landingView").classList.toggle("hidden", loggedIn);
+  document.getElementById("appView").classList.toggle("hidden", !loggedIn);
+
+  if (loggedIn) {
+    document.getElementById("userAvatar").textContent = (currentUser.fullName || "S").charAt(0).toUpperCase();
+    document.getElementById("userDisplayName").textContent = currentUser.fullName;
+    document.getElementById("userDisplayRoll").textContent = currentUser.role === "ADMIN" ? "ADMIN" : currentUser.rollNo;
+    document.getElementById("tabBtnAdmin").classList.toggle("hidden", currentUser.role !== "ADMIN");
+  }
+}
+
+function openAuthModal(mode) {
+  setAuthMode(mode);
+  openModal("authModal");
+}
+
+function setAuthMode(mode) {
+  document.querySelectorAll(".auth-tab").forEach(b => b.classList.toggle("active", b.dataset.authMode === mode));
+  document.getElementById("loginForm").classList.toggle("hidden", mode !== "login");
+  document.getElementById("registerFlow").classList.toggle("hidden", mode !== "register");
+  document.getElementById("authModalTitle").textContent = mode === "login"
+    ? "Sign in to CampusFind"
+    : "Create Verified Student Account";
+}
+
+async function performLogin(email, password) {
+  const btn = document.getElementById("btnLoginSubmit");
+  btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password })
+    });
+    sessionToken = res.token;
+    localStorage.setItem(TOKEN_KEY, sessionToken);
+    currentUser = res.user;
+    closeModal("authModal");
+    renderAuthState();
+    showToast(res.message, "success");
+    switchTab("browse");
+    await refreshDashboard();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function sendOtp() {
+  const email = document.getElementById("regEmail").value.trim();
+  if (!email) { showToast("Enter your email address first.", "error"); return; }
+  const btn = document.getElementById("btnSendOtp");
+  btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/auth/send-otp", {
+      method: "POST",
+      body: JSON.stringify({ email })
+    });
+    const banner = document.getElementById("otpBanner");
+    banner.innerHTML = `Email verification code sent to <b>${escapeHtml(res.email)}</b>.<br/>Demo OTP (valid ${res.expiresInMinutes} mins): <strong>${escapeHtml(res.demoOtp)}</strong>`;
+    banner.classList.remove("hidden");
+    document.getElementById("otpInputWrap").classList.remove("hidden");
+    showToast("Verification code sent!", "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function verifyOtp() {
+  const email = document.getElementById("regEmail").value.trim();
+  const code = document.getElementById("regOtp").value.trim();
+  try {
+    const res = await apiFetch("/api/auth/verify-otp", {
+      method: "POST",
+      body: JSON.stringify({ email, code })
+    });
+    verifiedRegEmail = res.email;
+    document.getElementById("regStep1").classList.add("hidden");
+    document.getElementById("registerForm").classList.remove("hidden");
+    document.getElementById("regStepInd1").classList.remove("active");
+    document.getElementById("regStepInd1").classList.add("done");
+    document.getElementById("regStepInd2").classList.add("active");
+    document.getElementById("verifiedEmailChip").textContent = `✓ Email verified: ${verifiedRegEmail}`;
+    showToast(res.message, "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function completeRegistration(e) {
+  e.preventDefault();
+  const btn = document.getElementById("btnCompleteRegister");
+  btn.disabled = true;
+  try {
+    const payload = {
+      email: verifiedRegEmail,
+      password: document.getElementById("regPassword").value,
+      fullName: document.getElementById("regFullName").value.trim(),
+      rollNo: document.getElementById("regRollNo").value.trim(),
+      department: document.getElementById("regDepartment").value.trim(),
+      semester: document.getElementById("regSemester").value,
+      collegeName: document.getElementById("regCollege").value.trim(),
+      phone: document.getElementById("regPhone").value.trim(),
+      idCardDataUrl: regIdCardDataUrl
+    };
+    const res = await apiFetch("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+    sessionToken = res.token;
+    localStorage.setItem(TOKEN_KEY, sessionToken);
+    currentUser = res.user;
+    closeModal("authModal");
+    resetRegisterUi();
+    renderAuthState();
+    showToast(res.message, "success");
+    switchTab("browse");
+    await refreshDashboard();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function resetRegisterUi() {
+  verifiedRegEmail = "";
+  regIdCardDataUrl = "";
+  document.getElementById("registerForm").reset();
+  document.getElementById("regEmail").value = "";
+  document.getElementById("regOtp").value = "";
+  document.getElementById("otpBanner").classList.add("hidden");
+  document.getElementById("otpInputWrap").classList.add("hidden");
+  document.getElementById("regStep1").classList.remove("hidden");
+  document.getElementById("registerForm").classList.add("hidden");
+  document.getElementById("regStepInd1").className = "step-pill active";
+  document.getElementById("regStepInd2").className = "step-pill";
+}
+
+async function logout() {
+  try { await apiFetch("/api/auth/logout", { method: "POST" }); } catch {}
+  clearSession();
+  renderAuthState();
+  await loadPublicStats();
+  showToast("Signed out safely.", "success");
+}
+
+function clearSession() {
+  sessionToken = "";
+  currentUser = null;
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+// ---------- Data Loading ----------
+async function loadMeta() {
+  meta = await apiFetch("/api/meta");
+  populateSelect("filterCategory", meta.categories, true, "All Categories");
+  populateSelect("filterLocation", meta.locations, true, "All Locations");
+  populateSelect("reportCategory", meta.categories, false);
+  populateSelect("reportLocation", meta.locations, false);
+}
+
+function populateSelect(id, options, includeAll, allLabel) {
+  const select = document.getElementById(id);
+  select.innerHTML = includeAll ? `<option value="ALL">${escapeHtml(allLabel)}</option>` : "";
+  options.forEach(opt => {
+    const o = document.createElement("option");
+    o.value = opt.value;
+    o.textContent = opt.label;
+    select.appendChild(o);
+  });
+}
+
+async function loadPublicStats() {
+  const s = await apiFetch("/api/stats");
+  document.getElementById("landLost").textContent = s.lostOpen ?? 0;
+  document.getElementById("landFound").textContent = s.foundOpen ?? 0;
+  document.getElementById("landReturned").textContent = s.returned ?? 0;
+  document.getElementById("landStudents").textContent = s.verifiedStudents ?? 0;
+}
+
+async function refreshDashboard() {
+  if (!currentUser) return;
+  const tasks = [loadStats(), loadItems(), loadMatches()];
+  await Promise.all(tasks);
+}
+
+async function loadStats() {
+  const s = await apiFetch("/api/stats");
+  document.getElementById("statLost").textContent = s.lostOpen ?? 0;
+  document.getElementById("statFound").textContent = s.foundOpen ?? 0;
+  document.getElementById("statPending").textContent = s.pendingClaims ?? 0;
+  document.getElementById("statReturned").textContent = s.returned ?? 0;
+  document.getElementById("landLost").textContent = s.lostOpen ?? 0;
+  document.getElementById("landFound").textContent = s.foundOpen ?? 0;
+  document.getElementById("landReturned").textContent = s.returned ?? 0;
+  document.getElementById("landStudents").textContent = s.verifiedStudents ?? 0;
+}
+
+function switchTab(name) {
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
+  document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + name));
+  if (name === "matches") loadMatches();
+  if (name === "activity") loadMyActivity();
+  if (name === "admin") loadAdminClaims();
+}
+
+async function loadItems() {
+  const params = new URLSearchParams({
+    type: document.getElementById("filterType").value,
+    status: document.getElementById("filterStatus").value,
+    category: document.getElementById("filterCategory").value,
+    location: document.getElementById("filterLocation").value,
+    q: document.getElementById("searchInput").value.trim()
+  });
+
+  const { items } = await apiFetch(`/api/items?${params.toString()}`);
+  renderItemGrid("itemsGrid", "emptyItems", items);
+}
+
+function renderItemGrid(gridId, emptyId, items) {
+  const grid = document.getElementById(gridId);
+  const empty = emptyId ? document.getElementById(emptyId) : null;
+
+  if (!items || items.length === 0) {
+    grid.innerHTML = emptyId ? "" : `<p style="color:#64748b;font-size:0.88rem;">No items reported yet.</p>`;
+    if (empty) empty.classList.remove("hidden");
+    return;
+  }
+
+  if (empty) empty.classList.add("hidden");
+  grid.innerHTML = items.map(item => {
+    const isLost = item.type === "LOST";
+    const media = item.imagePath
+      ? `<img src="${escapeAttr(item.imagePath)}" alt="${escapeAttr(item.title)}" />`
+      : `<div class="svg-placeholder">${CATEGORY_SVGS[item.category] || CATEGORY_SVGS.OTHER}</div>`;
+
+    return `
+      <article class="item-card" data-id="${escapeAttr(item.id)}">
+        <div class="card-media ${isLost ? "media-lost" : "media-found"}">
+          ${media}
+          <div class="badge-row">
+            <span class="badge ${isLost ? "badge-lost" : "badge-found"}">${escapeHtml(item.type)}</span>
+            <span class="badge ${statusBadgeClass(item.status)}">${escapeHtml(item.statusLabel)}</span>
+          </div>
+        </div>
+        <div class="card-content">
+          <div class="card-title">${escapeHtml(item.title)}</div>
+          <p class="card-desc">${escapeHtml(item.description)}</p>
+          <div class="card-meta">
+            <span>Location: <b>${escapeHtml(item.locationLabel)}</b></span>
+            <span>Category: ${escapeHtml(item.categoryLabel)}</span>
+            <span>${escapeHtml(item.dateLabel)}: ${escapeHtml(item.eventDate)}</span>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join("");
+
+  grid.querySelectorAll(".item-card").forEach(card => {
+    card.addEventListener("click", () => openDetailModal(card.dataset.id));
+  });
+}
+
+async function loadMatches() {
+  const { matches } = await apiFetch("/api/matches");
+  document.getElementById("matchBadge").textContent = matches.length;
+  const list = document.getElementById("matchesList");
+  const empty = document.getElementById("emptyMatches");
+
+  if (!matches || matches.length === 0) {
+    list.innerHTML = "";
+    empty.classList.remove("hidden");
+    return;
+  }
+
+  empty.classList.add("hidden");
+  list.innerHTML = matches.map(m => `
+    <div class="match-card">
+      <div class="match-side">
+        <span class="badge badge-lost">LOST · ${escapeHtml(m.lostItemId)}</span>
+        <h4>${escapeHtml(m.lostTitle)}</h4>
+        <button class="btn btn-ghost btn-sm" onclick="openDetailModal('${escapeAttr(m.lostItemId)}')">View Lost</button>
+      </div>
+      <div class="match-arrow">↔</div>
+      <div class="match-side">
+        <span class="badge badge-found">FOUND · ${escapeHtml(m.foundItemId)}</span>
+        <h4>${escapeHtml(m.foundTitle)}</h4>
+        <button class="btn btn-ghost btn-sm" onclick="openDetailModal('${escapeAttr(m.foundItemId)}')">View &amp; Claim</button>
+      </div>
+      <div class="match-score-box">
+        <div class="match-score">${m.score}% Match</div>
+        <div class="score-bar"><span style="width:${m.score}%"></span></div>
+        <div class="match-reasons">${m.reasons.map(r => `<span class="reason-pill">${escapeHtml(r)}</span>`).join("")}</div>
+      </div>
+    </div>
+  `).join("");
+}
+
+async function loadMyActivity() {
+  document.getElementById("profileBanner").innerHTML = `
+    <div>
+      <h2>${escapeHtml(currentUser.fullName)}</h2>
+      <p class="profile-meta">${escapeHtml(currentUser.rollNo)} · ${escapeHtml(currentUser.department)} · ${escapeHtml(currentUser.semester)} · ${escapeHtml(currentUser.collegeName)}</p>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <span class="verified-badge-light">✓ ${escapeHtml(currentUser.identityStatus || "Student")} · ${escapeHtml(currentUser.email)}</span>
+      <button class="btn btn-ghost btn-sm" id="btnOpenProfile">Profile Settings</button>
+    </div>
+  `;
+  const profileButton = document.getElementById("btnOpenProfile");
+  if (profileButton) profileButton.addEventListener("click", openProfileModal);
+
+  const data = await apiFetch("/api/my/activity");
+  renderItemGrid("myItemsList", null, data.myItems);
+  renderClaimList("incomingClaimsList", data.incomingClaims, true);
+  renderClaimList("myClaimsList", data.myClaims, false);
+}
+
+async function loadAdminClaims() {
+  const [claimsResult, studentsResult, abuseResult] = await Promise.all([
+    apiFetch("/api/admin/claims"),
+    apiFetch("/api/admin/students"),
+    apiFetch("/api/admin/abuse-reports")
+  ]);
+  renderClaimList("adminClaimsList", claimsResult.claims, true);
+  renderAdminStudents(studentsResult.students);
+  renderAdminAbuse(abuseResult.reports);
+}
+
+function renderAdminStudents(students) {
+  const el = document.getElementById("adminStudentsList");
+  if (!students || students.length === 0) {
+    el.innerHTML = `<p style="color:#64748b;font-size:0.88rem;">No students registered.</p>`;
+    return;
+  }
+  el.innerHTML = students.map(s => `
+    <div class="claim-box">
+      <div class="claim-box-head">
+        <div><strong>${escapeHtml(s.fullName)}</strong><br/><small>${escapeHtml(s.email)} · ${escapeHtml(s.rollNo)}</small></div>
+        <span class="badge badge-pending">${escapeHtml(s.identityStatusLabel)}</span>
+      </div>
+      ${s.identityStatus !== "VERIFIED" ? `
+        <div class="claim-actions">
+          <input type="text" class="input" style="max-width:220px;" id="identity-note-${escapeAttr(s.id)}" placeholder="Review note..." />
+          <button class="btn btn-found btn-sm" onclick="reviewStudentIdentity('${escapeAttr(s.id)}', true)">Approve</button>
+          <button class="btn btn-danger btn-sm" onclick="reviewStudentIdentity('${escapeAttr(s.id)}', false)">Reject</button>
+        </div>
+      ` : ""}
+    </div>
+  `).join("");
+}
+
+function renderAdminAbuse(reports) {
+  const el = document.getElementById("adminAbuseList");
+  if (!reports || reports.length === 0) {
+    el.innerHTML = `<p style="color:#64748b;font-size:0.88rem;">No reported content.</p>`;
+    return;
+  }
+  el.innerHTML = reports.map(r => `
+    <div class="claim-box">
+      <div class="claim-box-head">
+        <div><strong>${escapeHtml(r.itemId)}</strong><br/><small>${escapeHtml(r.reason)}</small></div>
+        <span class="badge badge-pending">${escapeHtml(r.status)}</span>
+      </div>
+      ${r.status === "OPEN" ? `
+        <button class="btn btn-ghost btn-sm" onclick="resolveAbuseReport('${escapeAttr(r.id)}')">Mark Reviewed</button>
+      ` : ""}
+    </div>
+  `).join("");
+}
+
+window.reviewStudentIdentity = async function (userId, approve) {
+  const noteEl = document.getElementById("identity-note-" + userId);
+  try {
+    await apiFetch(`/api/admin/students/${encodeURIComponent(userId)}/${approve ? "approve" : "reject"}`, {
+      method: "POST",
+      body: JSON.stringify({ note: noteEl ? noteEl.value.trim() : "" })
+    });
+    showToast("Student verification updated.", "success");
+    await loadAdminClaims();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
+
+window.resolveAbuseReport = async function (reportId) {
+  try {
+    await apiFetch(`/api/admin/abuse-reports/${encodeURIComponent(reportId)}/status`, {
+      method: "POST",
+      body: JSON.stringify({ status: "REVIEWED" })
+    });
+    showToast("Reported content marked as reviewed.", "success");
+    await loadAdminClaims();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
+
+function renderClaimList(containerId, claims, canReview) {
+  const el = document.getElementById(containerId);
+  if (!claims || claims.length === 0) {
+    el.innerHTML = `<p style="color:#64748b;font-size:0.88rem;">Nothing here yet.</p>`;
+    return;
+  }
+  el.innerHTML = claims.map(c => `
+    <div class="claim-box">
+      <div class="claim-box-head">
+        <div>
+          <strong>${escapeHtml(c.itemTitle)}</strong> <small>(${escapeHtml(c.itemId)})</small><br/>
+          <span style="font-size:0.82rem;color:#475569;">${escapeHtml(c.claimantName)} (${escapeHtml(c.claimantRollNo)})${c.claimantDepartment ? " · " + escapeHtml(c.claimantDepartment) : ""}</span>
+        </div>
+        <span class="badge ${c.status === "APPROVED" ? "badge-returned" : c.status === "REJECTED" ? "badge-rejected" : "badge-pending"}">${escapeHtml(c.statusLabel)}</span>
+      </div>
+      <p style="font-size:0.88rem;"><strong>Proof:</strong> ${escapeHtml(c.proofAnswer)}</p>
+      ${c.proofImagePath ? `<img src="${escapeAttr(c.proofImagePath)}" class="claim-proof-img" alt="Ownership proof" />` : ""}
+      ${(c.claimantEmail || c.claimantPhone) ? `<p style="font-size:0.8rem;color:#475569;"><strong>Contact:</strong> ${escapeHtml(c.claimantEmail)} ${escapeHtml(c.claimantPhone)}</p>` : ""}
+      ${c.reviewerNote ? `<p style="font-size:0.8rem;color:#475569;"><strong>Note:</strong> ${escapeHtml(c.reviewerNote)}</p>` : ""}
+      ${canReview && c.status === "PENDING" ? `
+        <div class="claim-actions">
+          <input type="text" class="input" style="max-width:220px;" id="note-${escapeAttr(c.id)}" placeholder="Optional review note..." />
+          <button class="btn btn-found btn-sm" onclick="reviewClaim('${escapeAttr(c.id)}', true)">Approve Claim</button>
+          <button class="btn btn-ghost btn-sm" onclick="requestClaimInfo('${escapeAttr(c.id)}')">Request Info</button>
+          <button class="btn btn-danger btn-sm" onclick="reviewClaim('${escapeAttr(c.id)}', false)">Reject</button>
+        </div>
+      ` : ""}
+      ${canReview && c.status === "AWAITING_HANDOVER" ? `
+        <div class="claim-actions">
+          <input type="text" class="input" style="max-width:220px;" id="handover-code-${escapeAttr(c.id)}" maxlength="6" inputmode="numeric" placeholder="6-digit handover code" />
+          <button class="btn btn-found btn-sm" onclick="confirmHandover('${escapeAttr(c.id)}')">Confirm Handover</button>
+        </div>
+      ` : ""}
+    </div>
+  `).join("");
+}
+
+// ---------- Report Modal ----------
+function openReportModal(type, existingItem = null) {
+  document.getElementById("reportForm").reset();
+  reportImageDataUrl = "";
+  editingItemId = existingItem ? existingItem.id : null;
+  document.getElementById("reportImagePreview").classList.add("hidden");
+  document.getElementById("reportImagePreview").innerHTML = "";
+  document.getElementById("reportType").value = type;
+  document.getElementById("reportDate").value = existingItem?.eventDate || new Date().toISOString().split("T")[0];
+
+  const isFound = type === "FOUND";
+  document.getElementById("reportModalTitle").textContent = editingItemId
+    ? (isFound ? "Edit Found Item" : "Edit Lost Item")
+    : (isFound ? "Report a Found Item" : "Report a Lost Item");
+  document.getElementById("reportSubtitle").textContent = `Posting as ${currentUser.fullName} (${currentUser.rollNo}) — verified student.`;
+  document.getElementById("reportDateLabel").textContent = isFound ? "Date Found *" : "Date Lost *";
+  document.getElementById("foundOnlyFields").classList.toggle("hidden", !isFound);
+  document.getElementById("lostOnlyFields").classList.toggle("hidden", isFound);
+  document.getElementById("reportVerificationQuestion").required = isFound;
+  document.getElementById("btnSubmitReport").textContent = editingItemId ? "Save Changes" : "Publish Report";
+
+  if (existingItem) {
+    document.getElementById("reportTitle").value = existingItem.title || "";
+    document.getElementById("reportCategory").value = existingItem.category || "OTHER";
+    document.getElementById("reportLocation").value = existingItem.location || "OTHER";
+    document.getElementById("reportLocationDetail").value = existingItem.locationDetail || "";
+    document.getElementById("reportDescription").value = existingItem.description || "";
+    document.getElementById("reportBrand").value = existingItem.brand || "";
+    document.getElementById("reportColor").value = existingItem.color || "";
+    document.getElementById("reportPrivateDetails").value = existingItem.privateDetails || "";
+    document.getElementById("reportVerificationQuestion").value = existingItem.verificationQuestion || "";
+    document.getElementById("reportPickupLocation").value = existingItem.pickupLocation || "";
+    document.getElementById("reportRewardNote").value = existingItem.rewardNote || "";
+  }
+
+  openModal("reportModal");
+}
+
+async function submitReport(e) {
+  e.preventDefault();
+  const btn = document.getElementById("btnSubmitReport");
+  btn.disabled = true;
+  try {
+    const payload = {
+      type: document.getElementById("reportType").value,
+      title: document.getElementById("reportTitle").value.trim(),
+      category: document.getElementById("reportCategory").value,
+      location: document.getElementById("reportLocation").value,
+      locationDetail: document.getElementById("reportLocationDetail").value.trim(),
+      eventDate: document.getElementById("reportDate").value,
+      description: document.getElementById("reportDescription").value.trim(),
+      verificationQuestion: document.getElementById("reportVerificationQuestion").value.trim(),
+      pickupLocation: document.getElementById("reportPickupLocation").value.trim(),
+      rewardNote: document.getElementById("reportRewardNote").value.trim(),
+      imageDataUrl: reportImageDataUrl
+    };
+    const url = editingItemId
+      ? `/api/items/${encodeURIComponent(editingItemId)}`
+      : "/api/items";
+    const res = await apiFetch(url, {
+      method: editingItemId ? "PUT" : "POST",
+      body: JSON.stringify(payload)
+    });
+    closeModal("reportModal");
+    showToast(`${res.message} (${res.item.id})`, "success");
+    await refreshDashboard();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ---------- Item Detail & Proof Claim ----------
+window.openDetailModal = async function (itemId) {
+  activeDetailItemId = itemId;
+  proofImageDataUrl = "";
+  try {
+    const data = await apiFetch(`/api/items/${encodeURIComponent(itemId)}`);
+    renderDetailModal(data);
+    openModal("detailModal");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
+
+function renderDetailModal(data) {
+  const { item, authorized, isOwner, claims, matches } = data;
+  document.getElementById("detailIdBadge").textContent = `${item.type} · ${item.id}`;
+  document.getElementById("detailTitle").textContent = item.title;
+
+  const media = item.imagePath
+    ? `<img src="${escapeAttr(item.imagePath)}" alt="${escapeAttr(item.title)}" />`
+    : `<div class="svg-placeholder">${CATEGORY_SVGS[item.category] || CATEGORY_SVGS.OTHER}</div>`;
+
+  const contactHtml = (item.reporterEmail || item.reporterPhone)
+    ? `${escapeHtml(item.reporterEmail)}${item.reporterEmail && item.reporterPhone ? " • " : ""}${escapeHtml(item.reporterPhone)}`
+    : `<em>Hidden for privacy until a claim is approved.</em>`;
+
+  const verificationBlock = item.type === "FOUND" && item.verificationQuestion
+    ? `<div class="question-callout"><strong>Verification Question to Claim:</strong><br/>${escapeHtml(item.verificationQuestion)}</div>`
+    : "";
+
+  const matchesHtml = matches && matches.length > 0 ? `
+    <hr class="divider" />
+    <h3 class="sub-heading">Possible Matches</h3>
+    <div class="stack-list">
+      ${matches.map(m => {
+        const otherId = item.type === "LOST" ? m.foundItemId : m.lostItemId;
+        const otherTitle = item.type === "LOST" ? m.foundTitle : m.lostTitle;
+        return `
+          <div class="claim-box">
+            <div class="claim-box-head">
+              <strong>${escapeHtml(otherTitle)} (${escapeHtml(otherId)})</strong>
+              <span class="badge badge-found">${m.score}% Match</span>
+            </div>
+            <div class="match-reasons" style="justify-content:flex-start;">${m.reasons.map(r => `<span class="reason-pill">${escapeHtml(r)}</span>`).join("")}</div>
+            <div><button class="btn btn-ghost btn-sm" onclick="openDetailModal('${escapeAttr(otherId)}')">Open Match</button></div>
+          </div>
+        `;
+      }).join("")}
+    </div>
+  ` : "";
+
+  let claimBlock = "";
+  if (item.status === "RETURNED") {
+    claimBlock = `<div class="verified-chip">✓ This item has been verified and safely returned to its owner.</div>`;
+  } else if (!isOwner) {
+    claimBlock = `
+      <hr class="divider" />
+      <h3 class="sub-heading">${item.type === "FOUND" ? "Claim This Item (Submit Ownership Proof)" : "Found This Item? Submit Details"}</h3>
+      ${verificationBlock}
+      <form id="claimForm" class="claim-box">
+        <p style="font-size:0.82rem;color:#475569;">Submitting as verified student: <b>${escapeHtml(currentUser.fullName)} (${escapeHtml(currentUser.rollNo)})</b></p>
+        <div class="form-group">
+          <label for="proofAnswer">Ownership Proof / Answer *</label>
+          <textarea id="proofAnswer" class="input textarea" rows="3" required
+                    placeholder="Describe unique marks, serial number, wallpaper, receipt details, or answer the verification question..."></textarea>
+        </div>
+        <div class="form-group">
+          <label for="proofImage">Proof Photo (optional — bill, old photo, ID, etc.)</label>
+          <input type="file" id="proofImage" class="input" accept="image/jpeg,image/png,image/webp,image/gif" />
+        </div>
+        <div><button type="submit" class="btn btn-primary" id="btnSubmitClaim">Submit Ownership Proof</button></div>
+      </form>
+    `;
+  }
+
+  const claimsHtml = claims.length > 0 ? claims.map(c => `
+    <div class="claim-box">
+      <div class="claim-box-head">
+        <div><strong>${escapeHtml(c.claimantName)}</strong> (${escapeHtml(c.claimantRollNo)}) · <small>${escapeHtml(c.id)}</small></div>
+        <span class="badge ${c.status === "APPROVED" ? "badge-returned" : c.status === "REJECTED" ? "badge-rejected" : "badge-pending"}">${escapeHtml(c.statusLabel)}</span>
+      </div>
+      <p style="font-size:0.88rem;"><strong>Proof:</strong> ${escapeHtml(c.proofAnswer)}</p>
+      ${c.proofImagePath ? `<img src="${escapeAttr(c.proofImagePath)}" class="claim-proof-img" alt="Ownership proof" />` : ""}
+      ${(c.claimantEmail || c.claimantPhone) ? `<p style="font-size:0.8rem;color:#475569;"><strong>Contact:</strong> ${escapeHtml(c.claimantEmail)} ${escapeHtml(c.claimantPhone)}</p>` : ""}
+      ${c.reviewerNote ? `<p style="font-size:0.8rem;color:#475569;"><strong>Note:</strong> ${escapeHtml(c.reviewerNote)}</p>` : ""}
+      ${authorized && c.status === "PENDING" ? `
+        <div class="claim-actions">
+          <input type="text" class="input" style="max-width:240px;" id="note-${escapeAttr(c.id)}" placeholder="Optional note..." />
+          <button class="btn btn-found btn-sm" onclick="reviewClaim('${escapeAttr(c.id)}', true)">Approve Claim</button>
+          <button class="btn btn-ghost btn-sm" onclick="requestClaimInfo('${escapeAttr(c.id)}')">Request Info</button>
+          <button class="btn btn-danger btn-sm" onclick="reviewClaim('${escapeAttr(c.id)}', false)">Reject</button>
+        </div>
+      ` : ""}
+      ${authorized && c.status === "AWAITING_HANDOVER" ? `
+        <div class="claim-actions">
+          <input type="text" class="input" style="max-width:240px;" id="handover-code-${escapeAttr(c.id)}" maxlength="6" inputmode="numeric" placeholder="6-digit handover code" />
+          <button class="btn btn-found btn-sm" onclick="confirmHandover('${escapeAttr(c.id)}')">Confirm Handover</button>
+        </div>
+      ` : ""}
+    </div>
+  `).join("") : `<p style="font-size:0.86rem;color:#64748b;">No claims submitted yet.</p>`;
+
+  document.getElementById("detailBody").innerHTML = `
+    <div class="detail-grid">
+      <div class="detail-img-wrap">${media}</div>
+      <div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <span class="badge ${item.type === "LOST" ? "badge-lost" : "badge-found"}">${escapeHtml(item.type)}</span>
+          <span class="badge ${statusBadgeClass(item.status)}">${escapeHtml(item.statusLabel)}</span>
+        </div>
+        <p style="color:#334155;font-size:0.94rem;">${escapeHtml(item.description)}</p>
+        <div class="detail-kv">
+          <strong>Category:</strong><span>${escapeHtml(item.categoryLabel)}</span>
+          <strong>Location:</strong><span>${escapeHtml(item.locationLabel)}${item.locationDetail ? " — " + escapeHtml(item.locationDetail) : ""}</span>
+          <strong>${escapeHtml(item.dateLabel)}:</strong><span>${escapeHtml(item.eventDate)}</span>
+          ${item.pickupLocation ? `<strong>Kept at:</strong><span>${escapeHtml(item.pickupLocation)}</span>` : ""}
+          ${item.rewardNote ? `<strong>Note/Reward:</strong><span>${escapeHtml(item.rewardNote)}</span>` : ""}
+          <strong>Posted by:</strong><span>${escapeHtml(item.reporterName)} (${escapeHtml(item.reporterRollNo)})${item.reporterDepartment ? " · " + escapeHtml(item.reporterDepartment) : ""}</span>
+          <strong>Contact:</strong><span>${contactHtml}</span>
+        </div>
+        ${authorized ? `<div style="margin-top:12px;display:flex;gap:8px;">
+          ${item.status !== "RETURNED" ? `<button class="btn btn-ghost btn-sm" id="btnEditItem">Edit Post</button>` : ""}
+          <button class="btn btn-danger btn-sm" id="btnDeleteItem">Delete Post</button>
+        </div>` : `<div style="margin-top:12px;"><button class="btn btn-danger btn-sm" id="btnReportAbuse">Report Suspicious Content</button></div>`}
+      </div>
+    </div>
+    ${matchesHtml}
+    ${claimBlock}
+    <hr class="divider" />
+    <h3 class="sub-heading">Ownership Claims (${claims.length})</h3>
+    <div class="stack-list">${claimsHtml}</div>
+  `;
+
+  const proofInput = document.getElementById("proofImage");
+  if (proofInput) {
+    proofInput.addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      if (!f) { proofImageDataUrl = ""; return; }
+      try { proofImageDataUrl = await readFileAsDataUrl(f); }
+      catch (err) { showToast(err.message, "error"); e.target.value = ""; }
+    });
+  }
+
+  const claimForm = document.getElementById("claimForm");
+  if (claimForm) {
+    claimForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("btnSubmitClaim");
+      btn.disabled = true;
+      try {
+        const res = await apiFetch(`/api/items/${encodeURIComponent(item.id)}/claims`, {
+          method: "POST",
+          body: JSON.stringify({
+            proofAnswer: document.getElementById("proofAnswer").value.trim(),
+            proofImageDataUrl
+          })
+        });
+        showToast(res.message, "success");
+        await refreshDashboard();
+        await openDetailModal(item.id);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  const delBtn = document.getElementById("btnDeleteItem");
+  if (delBtn) {
+    delBtn.addEventListener("click", async () => {
+      if (!confirm("Delete this post permanently?")) return;
+      try {
+        await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        closeModal("detailModal");
+        showToast("Post deleted.", "success");
+        await refreshDashboard();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  }
+  const editBtn = document.getElementById("btnEditItem");
+  if (editBtn) {
+    editBtn.addEventListener("click", () => {
+      closeModal("detailModal");
+      openReportModal(item.type, item);
+    });
+  }
+  const abuseBtn = document.getElementById("btnReportAbuse");
+  if (abuseBtn) {
+    abuseBtn.addEventListener("click", async () => {
+      const reason = prompt("Why is this listing suspicious? (spam, fraud, inappropriate, duplicate)");
+      if (!reason) return;
+      try {
+        await apiFetch(`/api/items/${encodeURIComponent(item.id)}/report-abuse`, {
+          method: "POST",
+          body: JSON.stringify({ reason, details: "" })
+        });
+        showToast("Report submitted to Campus Admin.", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  }
+}
+
+window.reviewClaim = async function (claimId, approve) {
+  const noteEl = document.getElementById("note-" + claimId);
+  const note = noteEl ? noteEl.value.trim() : "";
+  try {
+    const action = approve ? "approve" : "reject";
+    const res = await apiFetch(`/api/claims/${encodeURIComponent(claimId)}/${action}`, {
+      method: "POST",
+      body: JSON.stringify({ note })
+    });
+    showToast(res.message, "success");
+    await refreshDashboard();
+    if (!document.getElementById("detailModal").classList.contains("hidden") && activeDetailItemId) {
+      await openDetailModal(activeDetailItemId);
+    }
+    if (document.getElementById("tab-activity").classList.contains("active")) await loadMyActivity();
+    if (document.getElementById("tab-admin").classList.contains("active")) await loadAdminClaims();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
+
+window.requestClaimInfo = async function (claimId) {
+  const noteEl = document.getElementById("note-" + claimId);
+  const note = noteEl ? noteEl.value.trim() : "Please provide additional ownership details.";
+  try {
+    await apiFetch(`/api/claims/${encodeURIComponent(claimId)}/request-info`, {
+      method: "POST",
+      body: JSON.stringify({ note })
+    });
+    showToast("Additional evidence requested.", "success");
+    await refreshDashboard();
+    if (!document.getElementById("detailModal").classList.contains("hidden") && activeDetailItemId) {
+      await openDetailModal(activeDetailItemId);
+    }
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
+
+window.confirmHandover = async function (claimId) {
+  const codeEl = document.getElementById("handover-code-" + claimId);
+  const code = codeEl ? codeEl.value.trim() : "";
+  if (!/^\d{6}$/.test(code)) {
+    showToast("Enter the 6-digit handover code.", "error");
+    return;
+  }
+  try {
+    const res = await apiFetch(`/api/claims/${encodeURIComponent(claimId)}/confirm-handover`, {
+      method: "POST",
+      body: JSON.stringify({ code })
+    });
+    showToast(res.message, "success");
+    await refreshDashboard();
+    if (!document.getElementByById("detailModal").classList.contains("hidden") && activeDetailItemId) {
+      await openDetailModal(activeDetailItemId);
+    }
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
+
+function openProfileModal() {
+  document.getElementById("profilePhone").value = currentUser.phone || "";
+  document.getElementById("profileDepartment").value = currentUser.department || "";
+  document.getElementById("profileSemester").value = currentUser.semester || "";
+  document.getElementById("profileIdCard").value = "";
+  profileIdCardDataUrl = "";
+  openModal("profileModal");
+}
+
+async function saveProfile(e) {
+  e.preventDefault();
+  const button = document.getElementById("btnSaveProfile");
+  button.disabled = true;
+  try {
+    const res = await apiFetch("/api/profile", {
+      method: "PUT",
+      body: JSON.stringify({
+        phone: document.getElementById("profilePhone").value.trim(),
+        department: document.getElementById("profileDepartment").value.trim(),
+        semester: document.getElementById("profileSemester").value.trim(),
+        idCardDataUrl: profileIdCardDataUrl
+      })
+    });
+    currentUser = res.user;
+    closeModal("profileModal");
+    renderAuthState();
+    showToast(res.message, "success");
+    await loadMyActivity();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// ---------- Helpers ----------
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    if (file.size > 5 * 1024 * 1024) {
+      reject(new Error("Image must be 5 MB or smaller."));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("Failed to read image file."));
+    reader.readAsDataURL(file);
+  });
+}
+
+function statusBadgeClass(status) {
+  if (status === "RETURNED") return "badge-returned";
+  if (status === "CLAIM_PENDING") return "badge-pending";
+  return "badge-open";
+}
+
+function openModal(id) { document.getElementById(id).classList.remove("hidden"); document.body.style.overflow = "hidden"; }
+function closeModal(id) { document.getElementById(id).classList.add("hidden"); document.body.style.overflow = ""; }
+
+function showToast(message, type = "info") {
+  const container = document.getElementById("toastContainer");
+  const el = document.createElement("div");
+  el.className = `toast ${type === "success" ? "toast-success" : type === "error" ? "toast-error" : ""}`;
+  el.textContent = message;
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function escapeAttr(value) { return escapeHtml(value); }

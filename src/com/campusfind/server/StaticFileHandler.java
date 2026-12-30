@@ -1,0 +1,114 @@
+package com.campusfind.server;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+
+/**
+ * Serves static frontend assets, public item images (`/media/items/*`),
+ * and SEO files (`robots.txt`, `sitemap.xml`) with dynamic PUBLIC_BASE_URL injection.
+ *
+ * Security upgrades:
+ *  - Path traversal protection (`target.startsWith(baseDir)`)
+ *  - Security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`)
+ *  - Sensible `Cache-Control` headers for faster mobile/desktop loading
+ */
+public class StaticFileHandler implements HttpHandler {
+    private static final Map<String, String> MIME_TYPES = Map.ofEntries(
+            Map.entry("html", "text/html; charset=UTF-8"),
+            Map.entry("css",  "text/css; charset=UTF-8"),
+            Map.entry("js",   "application/javascript; charset=UTF-8"),
+            Map.entry("json", "application/json; charset=UTF-8"),
+            Map.entry("svg",  "image/svg+xml"),
+            Map.entry("png",  "image/png"),
+            Map.entry("jpg",  "image/jpeg"),
+            Map.entry("jpeg", "image/jpeg"),
+            Map.entry("webp", "image/webp"),
+            Map.entry("gif",  "image/gif"),
+            Map.entry("ico",  "image/x-icon"),
+            Map.entry("txt",  "text/plain; charset=UTF-8"),
+            Map.entry("xml",  "application/xml; charset=UTF-8"),
+            Map.entry("webmanifest", "application/manifest+json; charset=UTF-8")
+    );
+
+    private final Path baseDir;
+    private final String urlPrefix;
+    private final boolean spaFallback;
+    private final String publicBaseUrl;
+
+    public StaticFileHandler(Path baseDir, String urlPrefix, boolean spaFallback, String publicBaseUrl) {
+        this.baseDir = baseDir.toAbsolutePath().normalize();
+        this.urlPrefix = urlPrefix;
+        this.spaFallback = spaFallback;
+        this.publicBaseUrl = publicBaseUrl != null ? publicBaseUrl : "http://localhost:8080";
+    }
+
+    @Override
+    public void handle(HttpExchange exchange) throws IOException {
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.getResponseHeaders().set("X-Frame-Options", "SAMEORIGIN");
+        exchange.getResponseHeaders().set("Referrer-Policy", "strict-origin-when-cross-origin");
+
+        String rawPath = exchange.getRequestURI().getPath();
+        String relPath = rawPath.startsWith(urlPrefix) ? rawPath.substring(urlPrefix.length()) : rawPath;
+        if (relPath.startsWith("/")) relPath = relPath.substring(1);
+        if (relPath.isEmpty() && spaFallback) {
+            relPath = "index.html";
+        }
+
+        Path target = baseDir.resolve(relPath).normalize();
+        if (!target.startsWith(baseDir)) {
+            sendText(exchange, 403, "Forbidden");
+            return;
+        }
+        if (!Files.exists(target) || Files.isDirectory(target)) {
+            if (spaFallback) {
+                target = baseDir.resolve("index.html");
+            } else {
+                sendText(exchange, 404, "File not found");
+                return;
+            }
+        }
+
+        String fileName = target.getFileName().toString().toLowerCase();
+        String contentType = detectContentType(fileName);
+        byte[] content;
+
+        if (fileName.equals("index.html") || fileName.equals("robots.txt") || fileName.equals("sitemap.xml")) {
+            String text = Files.readString(target, StandardCharsets.UTF_8);
+            text = text.replace("http://localhost:8080", publicBaseUrl);
+            content = text.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+        } else {
+            content = Files.readAllBytes(target);
+            exchange.getResponseHeaders().set("Cache-Control", "public, max-age=3600");
+        }
+
+        exchange.getResponseHeaders().set("Content-Type", contentType);
+        exchange.sendResponseHeaders(200, content.length);
+        exchange.getResponseBody().write(content);
+        exchange.getResponseBody().close();
+    }
+
+    private String detectContentType(String filename) {
+        int dot = filename.lastIndexOf('.');
+        if (dot >= 0 && dot < filename.length() - 1) {
+            String ext = filename.substring(dot + 1).toLowerCase();
+            return MIME_TYPES.getOrDefault(ext, "application/octet-stream");
+        }
+        return "application/octet-stream";
+    }
+
+    private void sendText(HttpExchange exchange, int code, String message) throws IOException {
+        byte[] bytes = message.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=UTF-8");
+        exchange.sendResponseHeaders(code, bytes.length);
+        exchange.getResponseBody().write(bytes);
+        exchange.getResponseBody().close();
+    }
+}

@@ -1,0 +1,13 @@
+.git/
+.github/
+out/
+target/
+*.class
+*.log
+.env
+.env.*
+!.env.example
+data/*.tmp
+sessions.json
+uploads/
+!uploads/.gitkeep

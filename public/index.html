@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <!-- Primary SEO Meta Tags -->
+  <title>CampusFind — College Lost &amp; Found Portal for Verified Students</title>
+  <meta name="title" content="CampusFind — College Lost &amp; Found Portal for Verified Students" />
+  <meta name="description" content="CampusFind is a secure college Lost and Found website built in Core Java. Verified students can report lost items, upload photos of found items, match items automatically, and claim belongings safely with proof." />
+  <meta name="keywords" content="CampusFind, Campus Find, college lost and found, campus lost and found portal, student lost items, report found item, campus item recovery, Core Java web project, GEC Jamui lost and found" />
+  <meta name="author" content="CampusFind" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <meta name="theme-color" content="#1e3a8a" />
+  <!-- Swap localhost:8080 with your live domain name once purchased (e.g., https://campusfind.in/) -->
+  <link rel="canonical" href="http://localhost:8080/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+
+  <!-- Open Graph / WhatsApp / LinkedIn Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="CampusFind" />
+  <meta property="og:url" content="http://localhost:8080/" />
+  <meta property="og:title" content="CampusFind — College Lost &amp; Found Portal" />
+  <meta property="og:description" content="Lost something on campus? Report lost items, upload found item photos, verify your student ID, and reclaim belongings safely with ownership proof." />
+  <meta property="og:image" content="http://localhost:8080/og-image.svg" />
+
+  <!-- Twitter / X Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="CampusFind — College Lost &amp; Found Portal" />
+  <meta name="twitter:description" content="Verified student Lost &amp; Found platform with photo uploads, smart matching, and proof-based handover." />
+  <meta name="twitter:image" content="http://localhost:8080/og-image.svg" />
+
+  <!-- Structured Data (JSON-LD) for Search Engines -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "name": "CampusFind",
+        "alternateName": "Campus Find",
+        "url": "http://localhost:8080/",
+        "description": "Official college campus Lost & Found portal for verified students to report missing items, upload found item photos, and claim belongings with proof.",
+        "potentialAction": {
+          "@type": "SearchAction",
+          "target": "http://localhost:8080/?q={search_term_string}",
+          "query-input": "required name=search_term_string"
+        }
+      },
+      {
+        "@type": "WebApplication",
+        "name": "CampusFind",
+        "applicationCategory": "EducationalApplication",
+        "operatingSystem": "Web Browser",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "INR" },
+        "description": "Core Java college Lost and Found web application featuring email OTP student verification, photo uploads, smart Lost-to-Found matching, and proof-based ownership claims."
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Who can use CampusFind?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Any verified college student can register with their email (OTP verification) and college registration details to report lost items, upload found items, or submit ownership claims."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does CampusFind prevent fake claims?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Found item posters keep their contact details hidden and add a verification question. Claimants must provide ownership proof (and optional proof photo), which the finder or Campus Admin approves before handover."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does CampusFind match lost and found items?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Our Core Java MatchingService automatically scores every Lost and Found pair based on matching category, campus location, and shared keywords."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Sticky Navbar -->
+  <header class="navbar">
+    <div class="container navbar-inner">
+      <a href="#top" class="brand" id="brandHomeLink">
+        <img src="/favicon.svg" alt="CampusFind logo" class="brand-icon" width="38" height="38" />
+        <div class="brand-text">
+          <span class="brand-name">CampusFind</span>
+          <span class="brand-tag">College Lost &amp; Found</span>
+        </div>
+      </a>
+
+      <!-- Guest nav links -->
+      <nav class="nav-links" id="guestNav" aria-label="Primary navigation">
+        <a href="#how-it-works">How It Works</a>
+        <a href="#features">Security</a>
+        <a href="#faq">FAQ</a>
+        <button class="btn btn-ghost btn-sm" id="btnOpenLogin">Sign In</button>
+        <button class="btn btn-primary btn-sm" id="btnOpenRegister">Register Student</button>
+      </nav>
+
+      <!-- Authenticated nav bar -->
+      <div class="nav-auth hidden" id="authNav">
+        <button class="btn btn-lost btn-sm" id="btnReportLost">+ Report Lost</button>
+        <button class="btn btn-found btn-sm" id="btnReportFound">+ Report Found</button>
+        <div class="user-pill" id="userPill" title="Verified student account">
+          <span class="user-avatar" id="userAvatar">A</span>
+          <div class="user-info">
+            <span class="user-name" id="userDisplayName">Student</span>
+            <span class="user-roll" id="userDisplayRoll">23CS015</span>
+          </div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnLogout">Log Out</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== PUBLIC LANDING WEBSITE (LOGGED OUT) ==================== -->
+  <main id="landingView">
+    <section class="hero" id="top">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <span class="eyebrow">Trusted by Verified College Students</span>
+          <h1>Lost something on campus? <span class="gradient-text">CampusFind</span> brings it back.</h1>
+          <p class="hero-lead">
+            A dedicated college Lost &amp; Found platform where verified students report missing belongings,
+            upload photos of found items, discover smart matches automatically, and reclaim items safely
+            with ownership proof.
+          </p>
+          <div class="hero-cta">
+            <button class="btn btn-primary btn-lg" id="btnHeroRegister">Create Student Account</button>
+            <button class="btn btn-ghost btn-lg" id="btnHeroLogin">Sign In to Portal</button>
+          </div>
+          <p class="demo-hint">
+            Quick viva login: <code>student@campus.edu</code> / <code>student123</code> &nbsp;·&nbsp;
+            Admin: <code>admin@campus.edu</code> / <code>admin123</code>
+          </p>
+        </div>
+
+        <aside class="hero-card" aria-label="Live Campus Activity Summary">
+          <div class="hero-card-head">
+            <span class="live-dot"></span>
+            <strong>Live Campus Snapshot</strong>
+          </div>
+          <div class="hero-stats-grid">
+            <div class="hero-stat">
+              <span class="hero-stat-num" id="landLost">0</span>
+              <span class="hero-stat-lbl">Active Lost</span>
+            </div>
+            <div class="hero-stat">
+              <span class="hero-stat-num accent-teal" id="landFound">0</span>
+              <span class="hero-stat-lbl">Found Items</span>
+            </div>
+            <div class="hero-stat">
+              <span class="hero-stat-num accent-green" id="landReturned">0</span>
+              <span class="hero-stat-lbl">Returned Safely</span>
+            </div>
+            <div class="hero-stat">
+              <span class="hero-stat-num accent-indigo" id="landStudents">0</span>
+              <span class="hero-stat-lbl">Verified Students</span>
+            </div>
+          </div>
+          <div class="hero-card-foot">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0d9488" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+            <span>Only email-verified students with college ID details can post or claim items.</span>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="section" id="how-it-works">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">Simple 3-Step Process</span>
+          <h2>How CampusFind Works</h2>
+          <p>From missing calculator or ID card to verified handover — fast, transparent, and secure.</p>
+        </div>
+        <div class="steps-grid">
+          <article class="step-card">
+            <div class="step-num">1</div>
+            <h3>Verify Your Student Identity</h3>
+            <p>Sign up with your email, confirm the 6-digit OTP verification code, and add your name, registration number, department, and college details.</p>
+          </article>
+          <article class="step-card">
+            <div class="step-num">2</div>
+            <h3>Report Lost or Found Items</h3>
+            <p>Post missing item details or upload a photo of a found object along with a secret verification question so the rightful owner can prove ownership.</p>
+          </article>
+          <article class="step-card">
+            <div class="step-num">3</div>
+            <h3>Match, Prove &amp; Reclaim</h3>
+            <p>Our smart matching engine links similar Lost and Found reports. Submit proof (or a receipt photo) and collect your item once approved.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="features">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">Built for Campus Trust</span>
+          <h2>Why Students Use CampusFind</h2>
+        </div>
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon fi-blue">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+            </div>
+            <h3>Email OTP Verification</h3>
+            <p>Every new student verifies their email with an expiring 6-digit code before gaining access to report or claim items.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon fi-teal">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+            </div>
+            <h3>Proof-Based Handover</h3>
+            <p>Finder contact details remain hidden until a proof claim is verified and approved by the finder or Campus Admin.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon fi-amber">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            </div>
+            <h3>Automatic Smart Matching</h3>
+            <p>Built-in Java scoring matches Lost and Found reports by category, campus location, and shared description keywords.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon fi-green">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+            </div>
+            <h3>Real Photo Uploads</h3>
+            <p>Upload clear item and proof photos (JPG, PNG, WebP, GIF) directly to the campus server for accurate identification.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="faq">
+      <div class="container faq-wrap">
+        <div class="section-header">
+          <span class="section-kicker">Questions</span>
+          <h2>Frequently Asked Questions</h2>
+        </div>
+        <details class="faq-item" open>
+          <summary>Why do I need to sign in before reporting or claiming an item?</summary>
+          <p>Mandatory student login ensures accountability and stops spam or fake claims. Your college registration number and verified email let campus staff trace every handover safely.</p>
+        </details>
+        <details class="faq-item">
+          <summary>How does ownership proof work?</summary>
+          <p>When someone reports a Found item, they add a verification question (such as a sticker, wallpaper, or initials). Only students who submit matching proof — and optionally a bill or photo — are approved to collect the item.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Is CampusFind optimized for search engines?</summary>
+          <p>Yes. CampusFind includes semantic HTML5, canonical URLs, Open Graph/Twitter cards, JSON-LD WebSite/WebApplication/FAQ structured data, <code>robots.txt</code>, and <code>sitemap.xml</code> so it ranks cleanly once deployed on your custom domain.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== AUTHENTICATED DASHBOARD VIEW ==================== -->
+  <main id="appView" class="container app-container hidden">
+    <!-- Stats Row -->
+    <section class="stats-grid" aria-label="Dashboard statistics">
+      <div class="stat-card stat-lost">
+        <span class="stat-value" id="statLost">0</span>
+        <span class="stat-label">Active Lost Reports</span>
+      </div>
+      <div class="stat-card stat-found">
+        <span class="stat-value" id="statFound">0</span>
+        <span class="stat-label">Active Found Items</span>
+      </div>
+      <div class="stat-card stat-pending">
+        <span class="stat-value" id="statPending">0</span>
+        <span class="stat-label">Claims Under Review</span>
+      </div>
+      <div class="stat-card stat-returned">
+        <span class="stat-value" id="statReturned">0</span>
+        <span class="stat-label">Safely Returned</span>
+      </div>
+    </section>
+
+    <!-- Dashboard Tabs -->
+    <nav class="tabs" role="tablist" aria-label="Portal views">
+      <button class="tab active" data-tab="browse" role="tab">Browse Items</button>
+      <button class="tab" data-tab="matches" role="tab">
+        Smart Matches <span class="tab-badge" id="matchBadge">0</span>
+      </button>
+      <button class="tab" data-tab="activity" role="tab">My Activity</button>
+      <button class="tab hidden" id="tabBtnAdmin" data-tab="admin" role="tab">Admin Review</button>
+    </nav>
+
+    <!-- Tab: Browse Items -->
+    <section id="tab-browse" class="tab-panel active">
+      <div class="filters-bar">
+        <input type="search" id="searchInput" class="input"
+               placeholder="Search by item name, description, ID, or spot..." />
+        <select id="filterType" class="input" aria-label="Filter by type">
+          <option value="ALL">All Types</option>
+          <option value="LOST">Lost Only</option>
+          <option value="FOUND">Found Only</option>
+        </select>
+        <select id="filterStatus" class="input" aria-label="Filter by status">
+          <option value="ALL">All Statuses</option>
+          <option value="OPEN">Open</option>
+          <option value="CLAIM_PENDING">Claim Pending</option>
+          <option value="RETURNED">Returned</option>
+        </select>
+        <select id="filterCategory" class="input" aria-label="Filter by category">
+          <option value="ALL">All Categories</option>
+        </select>
+        <select id="filterLocation" class="input" aria-label="Filter by location">
+          <option value="ALL">All Locations</option>
+        </select>
+        <button class="btn btn-ghost" id="btnClearFilters">Reset</button>
+      </div>
+      <div id="itemsGrid" class="items-grid"></div>
+      <div id="emptyItems" class="empty-state hidden">
+        <h3>No matching items found</h3>
+        <p>Try resetting filters or report a new lost or found item using the buttons above.</p>
+      </div>
+    </section>
+
+    <!-- Tab: Smart Matches -->
+    <section id="tab-matches" class="tab-panel">
+      <div class="section-intro">
+        <h2>Automatic Lost ↔ Found Matches</h2>
+        <p>Ranked by our Core Java <code>MatchingService</code> using category (+35), location (+25), and shared keywords (+40).</p>
+      </div>
+      <div id="matchesList" class="matches-list"></div>
+      <div id="emptyMatches" class="empty-state hidden">
+        <h3>No strong matches yet</h3>
+        <p>Matches appear automatically whenever a Lost and Found report share category, location, or keywords.</p>
+      </div>
+    </section>
+
+    <!-- Tab: My Activity / Verified Profile -->
+    <section id="tab-activity" class="tab-panel">
+      <div id="profileBanner" class="profile-banner"></div>
+      <div class="activity-grid">
+        <div class="panel-box">
+          <h3>Claims Waiting for My Review</h3>
+          <div id="incomingClaimsList" class="stack-list"></div>
+        </div>
+        <div class="panel-box">
+          <h3>Claims I Submitted</h3>
+          <div id="myClaimsList" class="stack-list"></div>
+        </div>
+      </div>
+      <div class="panel-box" style="margin-top:18px;">
+        <h3>My Reported Items</h3>
+        <div id="myItemsList" class="items-grid compact-grid"></div>
+      </div>
+    </section>
+
+    <!-- Tab: Admin Claims Review -->
+    <section id="tab-admin" class="tab-panel">
+      <div class="section-intro">
+        <h2>Campus Admin — All Submitted Claims</h2>
+        <p>Review every student's ownership proof and approve or reject item handovers campus-wide.</p>
+      </div>
+      <div id="adminClaimsList" class="stack-list"></div>
+      <div class="activity-grid" style="margin-top:18px;">
+        <div class="panel-box">
+          <h3>User Management</h3>
+          <div id="adminStudentsList" class="stack-list"></div>
+        </div>
+        <div class="panel-box">
+          <h3>Reported Content</h3>
+          <div id="adminAbuseList" class="stack-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <p><strong>CampusFind</strong> — Verified College Lost &amp; Found Portal built in pure Core Java.</p>
+      <p class="footer-links">
+        <a href="/sitemap.xml" target="_blank">Sitemap</a>
+        <span>·</span>
+        <a href="/robots.txt" target="_blank">Robots.txt</a>
+      </p>
+    </div>
+  </footer>
+
+  <!-- ==================== MODAL: LOGIN / STUDENT SIGN UP ==================== -->
+  <div id="authModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="modal-backdrop" data-close="authModal"></div>
+    <div class="modal-dialog modal-auth">
+      <div class="modal-header">
+        <div>
+          <h2 id="authModalTitle">Sign in to CampusFind</h2>
+          <p class="modal-subtitle">Verified college student access required to post or claim items.</p>
+        </div>
+        <button class="modal-close" data-close="authModal" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="auth-tabs">
+        <button class="auth-tab active" data-auth-mode="login">Existing User (Login)</button>
+        <button class="auth-tab" data-auth-mode="register">New Student (Sign Up)</button>
+      </div>
+
+      <!-- Login Form -->
+      <form id="loginForm" class="modal-body">
+        <div class="form-group">
+          <label for="loginEmail">College / Personal Email</label>
+          <input type="email" id="loginEmail" class="input" required placeholder="student@campus.edu" />
+        </div>
+        <div class="form-group">
+          <label for="loginPassword">Password</label>
+          <input type="password" id="loginPassword" class="input" required placeholder="Enter your password" />
+        </div>
+        <button type="submit" class="btn btn-primary btn-block" id="btnLoginSubmit">Sign In</button>
+        <div class="quick-demo">
+          <span>Quick Demo Login:</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnDemoStudent">Student</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnDemoAdmin">Admin</button>
+        </div>
+      </form>
+
+      <!-- Register Flow (Email OTP -> College ID Details) -->
+      <div id="registerFlow" class="modal-body hidden">
+        <div class="stepper">
+          <div class="step-pill active" id="regStepInd1">1. Verify Email</div>
+          <div class="step-pill" id="regStepInd2">2. Student Details</div>
+        </div>
+
+        <!-- Step 1: Email & OTP -->
+        <div id="regStep1">
+          <div class="form-group">
+            <label for="regEmail">Email Address *</label>
+            <div class="inline-bar">
+              <input type="email" id="regEmail" class="input" placeholder="yourname@college.edu" />
+              <button type="button" class="btn btn-primary btn-sm" id="btnSendOtp">Send OTP</button>
+            </div>
+          </div>
+
+          <div id="otpBanner" class="otp-banner hidden"></div>
+
+          <div id="otpInputWrap" class="hidden">
+            <div class="form-group">
+              <label for="regOtp">Enter 6-Digit Verification Code *</label>
+              <div class="inline-bar">
+                <input type="text" id="regOtp" class="input" maxlength="6" placeholder="e.g., 482910" />
+                <button type="button" class="btn btn-found btn-sm" id="btnVerifyOtp">Verify Email</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2: College Student Details -->
+        <form id="registerForm" class="hidden">
+          <div class="verified-chip" id="verifiedEmailChip"></div>
+
+          <div class="form-row two-col">
+            <div class="form-group">
+              <label for="regFullName">Full Name *</label>
+              <input type="text" id="regFullName" class="input" required placeholder="e.g., Ayush Kumar" />
+            </div>
+            <div class="form-group">
+              <label for="regRollNo">Registration / Roll No. *</label>
+              <input type="text" id="regRollNo" class="input" required placeholder="e.g., 23CS042" />
+            </div>
+          </div>
+
+          <div class="form-row two-col">
+            <div class="form-group">
+              <label for="regDepartment">Department / Branch *</label>
+              <input type="text" id="regDepartment" class="input" required placeholder="e.g., Computer Science & Engg." />
+            </div>
+            <div class="form-group">
+              <label for="regSemester">Semester / Year *</label>
+              <select id="regSemester" class="input" required>
+                <option value="">Select semester...</option>
+                <option>1st Semester</option>
+                <option>2nd Semester</option>
+                <option>3rd Semester</option>
+                <option>4th Semester</option>
+                <option>5th Semester</option>
+                <option>6th Semester</option>
+                <option>7th Semester</option>
+                <option>8th Semester</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-row two-col">
+            <div class="form-group">
+              <label for="regCollege">College / Institute Name *</label>
+              <input type="text" id="regCollege" class="input" required placeholder="e.g., GEC Jamui" />
+            </div>
+            <div class="form-group">
+              <label for="regPhone">Phone Number *</label>
+              <input type="tel" id="regPhone" class="input" required placeholder="+91 98765 43210" />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="regPassword">Create Password * (min 6 characters)</label>
+            <input type="password" id="regPassword" class="input" required minlength="6" placeholder="At least 6 characters" />
+          </div>
+
+          <div class="form-group">
+            <label for="regIdCard">College ID Card Photo (optional verification proof, max 5 MB)</label>
+            <input type="file" id="regIdCard" class="input" accept="image/jpeg,image/png,image/webp,image/gif" />
+          </div>
+
+          <button type="submit" class="btn btn-primary btn-block" id="btnCompleteRegister">Complete Verified Registration</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: STUDENT PROFILE ==================== -->
+  <div id="profileModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
+    <div class="modal-backdrop" data-close="profileModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="profileModalTitle">Profile Settings</h2>
+          <p class="modal-subtitle">Update contact and college details.</p>
+        </div>
+        <button class="modal-close" data-close="profileModal" aria-label="Close">&times;</button>
+      </div>
+      <form id="profileForm" class="modal-body">
+        <div class="form-group">
+          <label for="profilePhone">Phone Number</label>
+          <input type="text" id="profilePhone" class="input" maxlength="20" />
+        </div>
+        <div class="form-row two-col">
+          <div class="form-group">
+            <label for="profileDepartment">Department</label>
+            <input type="text" id="profileDepartment" class="input" />
+          </div>
+          <div class="form-group">
+            <label for="profileSemester">Semester</label>
+            <input type="text" id="profileSemester" class="input" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="profileIdCard">Resubmit College ID Card (optional)</label>
+          <input type="file" id="profileIdCard" class="input" accept="image/jpeg,image/png,image/webp,image/gif" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="profileModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveProfile">Save Profile</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: REPORT LOST / FOUND ITEM ==================== -->
+  <div id="reportModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="reportModalTitle">
+    <div class="modal-backdrop" data-close="reportModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="reportModalTitle">Report Item</h2>
+          <p class="modal-subtitle" id="reportSubtitle">Posting as your verified student profile.</p>
+        </div>
+        <button class="modal-close" data-close="reportModal" aria-label="Close">&times;</button>
+      </div>
+      <form id="reportForm" class="modal-body">
+        <input type="hidden" id="reportType" value="LOST" />
+
+        <div class="form-row two-col">
+          <div class="form-group">
+            <label for="reportTitle">Item Name *</label>
+            <input type="text" id="reportTitle" class="input" required placeholder="e.g., Blue HP Laptop Charger" />
+          </div>
+          <div class="form-group">
+            <label for="reportCategory">Category *</label>
+            <select id="reportCategory" class="input" required></select>
+          </div>
+        </div>
+
+        <div class="form-row two-col">
+          <div class="form-group">
+            <label for="reportLocation">Campus Location *</label>
+            <select id="reportLocation" class="input" required></select>
+          </div>
+          <div class="form-group">
+            <label for="reportDate" id="reportDateLabel">Date *</label>
+            <input type="date" id="reportDate" class="input" required />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="reportLocationDetail">Specific Spot / Landmark</label>
+          <input type="text" id="reportLocationDetail" class="input" placeholder="e.g., Java Lab 2, Row 3" />
+        </div>
+
+        <div class="form-group">
+          <label for="reportDescription">Description *</label>
+          <textarea id="reportDescription" class="input textarea" rows="3" required
+                    placeholder="Color, brand, distinguishing marks (keep secret details hidden if Found!)"></textarea>
+        </div>
+
+        <div id="foundOnlyFields" class="highlight-box hidden">
+          <div class="form-group">
+            <label for="reportVerificationQuestion">Ownership Verification Question *</label>
+            <input type="text" id="reportVerificationQuestion" class="input"
+                   placeholder="e.g., What sticker or wallpaper is on it? Claimants must answer this." />
+          </div>
+          <div class="form-group">
+            <label for="reportPickupLocation">Where is it kept for pickup?</label>
+            <input type="text" id="reportPickupLocation" class="input"
+                   placeholder="e.g., Library Desk / Security Office / With me" />
+          </div>
+        </div>
+
+        <div id="lostOnlyFields" class="highlight-box">
+          <div class="form-group">
+            <label for="reportRewardNote">Urgency / Reward Note (optional)</label>
+            <input type="text" id="reportRewardNote" class="input"
+                   placeholder="e.g., Needed urgently for practical exams" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="reportImage">Item Photo (optional, JPG/PNG/WebP/GIF, max 5 MB)</label>
+          <input type="file" id="reportImage" class="input" accept="image/jpeg,image/png,image/webp,image/gif" />
+          <div id="reportImagePreview" class="image-preview hidden"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="reportModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btnSubmitReport">Publish Report</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: ITEM DETAILS & PROOF CLAIM ==================== -->
+  <div id="detailModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+    <div class="modal-backdrop" data-close="detailModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <span id="detailIdBadge" class="meta-pill"></span>
+          <h2 id="detailTitle">Item Details</h2>
+        </div>
+        <button class="modal-close" data-close="detailModal" aria-label="Close">&times;</button>
+      </div>
+      <div id="detailBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
