@@ -9,8 +9,6 @@ services:
         value: prod
       - key: HOST
         value: 0.0.0.0
-      - key: PORT
-        value: 8080
       - key: PUBLIC_BASE_URL
         sync: false
       - key: DATA_DIR
