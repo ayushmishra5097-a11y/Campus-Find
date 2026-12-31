@@ -12,8 +12,7 @@ const CATEGORY_SVGS = {
   OTHER: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>`
 };
 
-const TOKEN_KEY = "campusfind_token";
-let sessionToken = localStorage.getItem(TOKEN_KEY) || "";
+localStorage.removeItem("campusfind_token");
 let currentUser = null;
 let meta = { categories: [], locations: [], statuses: [] };
 let verifiedRegEmail = "";
@@ -47,9 +46,22 @@ function bindEvents() {
     btn.addEventListener("click", () => setAuthMode(btn.dataset.authMode));
   });
 
-  // Demo quick login
-  document.getElementById("btnDemoStudent").addEventListener("click", () => performLogin("student@campus.edu", "student123"));
-  document.getElementById("btnDemoAdmin").addEventListener("click", () => performLogin("admin@campus.edu", "admin123"));
+  // Demo quick login is supplied by the development-only metadata response.
+  document.getElementById("btnDemoStudent").addEventListener("click", () => performDemoLogin("student"));
+  document.getElementById("btnDemoAdmin").addEventListener("click", () => performDemoLogin("admin"));
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest?.("[data-action]");
+    if (!button) return;
+    const id = button.dataset.id;
+    switch (button.dataset.action) {
+      case "open-item": openDetailModal(id); break;
+      case "review-student": window.reviewStudentIdentity(id, button.dataset.approve === "true"); break;
+      case "resolve-abuse": window.resolveAbuseReport(id); break;
+      case "review-claim": window.reviewClaim(id, button.dataset.approve === "true"); break;
+      case "request-claim-info": window.requestClaimInfo(id); break;
+      case "confirm-handover": window.confirmHandover(id); break;
+    }
+  });
 
   // Login submit
   document.getElementById("loginForm").addEventListener("submit", async (e) => {
@@ -126,11 +138,10 @@ function bindEvents() {
 // ---------- API Helper ----------
 async function apiFetch(url, options = {}) {
   const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
-  if (sessionToken) headers["Authorization"] = `Bearer ${sessionToken}`;
   const res = await fetch(url, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 && sessionToken) {
+    if (res.status === 401 && currentUser) {
       clearSession();
       renderAuthState();
     }
@@ -141,10 +152,6 @@ async function apiFetch(url, options = {}) {
 
 // ---------- Session & Auth ----------
 async function restoreSession() {
-  if (!sessionToken) {
-    renderAuthState();
-    return;
-  }
   try {
     const { user } = await apiFetch("/api/auth/me");
     currentUser = user;
@@ -193,8 +200,6 @@ async function performLogin(email, password) {
       method: "POST",
       body: JSON.stringify({ email, password })
     });
-    sessionToken = res.token;
-    localStorage.setItem(TOKEN_KEY, sessionToken);
     currentUser = res.user;
     closeModal("authModal");
     renderAuthState();
@@ -206,6 +211,15 @@ async function performLogin(email, password) {
   } finally {
     btn.disabled = false;
   }
+}
+
+function performDemoLogin(role) {
+  const credentials = meta.demoAccounts?.[role];
+  if (!credentials) {
+    showToast("Demo accounts are available only in local development.", "error");
+    return;
+  }
+  performLogin(credentials.email, credentials.password);
 }
 
 async function sendOtp() {
@@ -271,8 +285,6 @@ async function completeRegistration(e) {
       method: "POST",
       body: JSON.stringify(payload)
     });
-    sessionToken = res.token;
-    localStorage.setItem(TOKEN_KEY, sessionToken);
     currentUser = res.user;
     closeModal("authModal");
     resetRegisterUi();
@@ -310,14 +322,17 @@ async function logout() {
 }
 
 function clearSession() {
-  sessionToken = "";
   currentUser = null;
-  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem("campusfind_token");
 }
 
 // ---------- Data Loading ----------
 async function loadMeta() {
   meta = await apiFetch("/api/meta");
+  if (meta.demoAccounts) {
+    document.getElementById("demoHint").classList.remove("hidden");
+    document.getElementById("quickDemo").classList.remove("hidden");
+  }
   populateSelect("filterCategory", meta.categories, true, "All Categories");
   populateSelect("filterLocation", meta.locations, true, "All Locations");
   populateSelect("reportCategory", meta.categories, false);
@@ -444,13 +459,13 @@ async function loadMatches() {
       <div class="match-side">
         <span class="badge badge-lost">LOST · ${escapeHtml(m.lostItemId)}</span>
         <h4>${escapeHtml(m.lostTitle)}</h4>
-        <button class="btn btn-ghost btn-sm" onclick="openDetailModal('${escapeAttr(m.lostItemId)}')">View Lost</button>
+        <button class="btn btn-ghost btn-sm" data-action="open-item" data-id="${escapeAttr(m.lostItemId)}">View Lost</button>
       </div>
       <div class="match-arrow">↔</div>
       <div class="match-side">
         <span class="badge badge-found">FOUND · ${escapeHtml(m.foundItemId)}</span>
         <h4>${escapeHtml(m.foundTitle)}</h4>
-        <button class="btn btn-ghost btn-sm" onclick="openDetailModal('${escapeAttr(m.foundItemId)}')">View &amp; Claim</button>
+        <button class="btn btn-ghost btn-sm" data-action="open-item" data-id="${escapeAttr(m.foundItemId)}">View &amp; Claim</button>
       </div>
       <div class="match-score-box">
         <div class="match-score">${m.score}% Match</div>
@@ -507,8 +522,8 @@ function renderAdminStudents(students) {
       ${s.identityStatus !== "VERIFIED" ? `
         <div class="claim-actions">
           <input type="text" class="input" style="max-width:220px;" id="identity-note-${escapeAttr(s.id)}" placeholder="Review note..." />
-          <button class="btn btn-found btn-sm" onclick="reviewStudentIdentity('${escapeAttr(s.id)}', true)">Approve</button>
-          <button class="btn btn-danger btn-sm" onclick="reviewStudentIdentity('${escapeAttr(s.id)}', false)">Reject</button>
+          <button class="btn btn-found btn-sm" data-action="review-student" data-id="${escapeAttr(s.id)}" data-approve="true">Approve</button>
+          <button class="btn btn-danger btn-sm" data-action="review-student" data-id="${escapeAttr(s.id)}" data-approve="false">Reject</button>
         </div>
       ` : ""}
     </div>
@@ -528,7 +543,7 @@ function renderAdminAbuse(reports) {
         <span class="badge badge-pending">${escapeHtml(r.status)}</span>
       </div>
       ${r.status === "OPEN" ? `
-        <button class="btn btn-ghost btn-sm" onclick="resolveAbuseReport('${escapeAttr(r.id)}')">Mark Reviewed</button>
+        <button class="btn btn-ghost btn-sm" data-action="resolve-abuse" data-id="${escapeAttr(r.id)}">Mark Reviewed</button>
       ` : ""}
     </div>
   `).join("");
@@ -583,15 +598,15 @@ function renderClaimList(containerId, claims, canReview) {
       ${canReview && c.status === "PENDING" ? `
         <div class="claim-actions">
           <input type="text" class="input" style="max-width:220px;" id="note-${escapeAttr(c.id)}" placeholder="Optional review note..." />
-          <button class="btn btn-found btn-sm" onclick="reviewClaim('${escapeAttr(c.id)}', true)">Approve Claim</button>
-          <button class="btn btn-ghost btn-sm" onclick="requestClaimInfo('${escapeAttr(c.id)}')">Request Info</button>
-          <button class="btn btn-danger btn-sm" onclick="reviewClaim('${escapeAttr(c.id)}', false)">Reject</button>
+          <button class="btn btn-found btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="true">Approve Claim</button>
+          <button class="btn btn-ghost btn-sm" data-action="request-claim-info" data-id="${escapeAttr(c.id)}">Request Info</button>
+          <button class="btn btn-danger btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="false">Reject</button>
         </div>
       ` : ""}
       ${canReview && c.status === "AWAITING_HANDOVER" ? `
         <div class="claim-actions">
           <input type="text" class="input" style="max-width:220px;" id="handover-code-${escapeAttr(c.id)}" maxlength="6" inputmode="numeric" placeholder="6-digit handover code" />
-          <button class="btn btn-found btn-sm" onclick="confirmHandover('${escapeAttr(c.id)}')">Confirm Handover</button>
+          <button class="btn btn-found btn-sm" data-action="confirm-handover" data-id="${escapeAttr(c.id)}">Confirm Handover</button>
         </div>
       ` : ""}
     </div>
@@ -715,7 +730,7 @@ function renderDetailModal(data) {
               <span class="badge badge-found">${m.score}% Match</span>
             </div>
             <div class="match-reasons" style="justify-content:flex-start;">${m.reasons.map(r => `<span class="reason-pill">${escapeHtml(r)}</span>`).join("")}</div>
-            <div><button class="btn btn-ghost btn-sm" onclick="openDetailModal('${escapeAttr(otherId)}')">Open Match</button></div>
+            <div><button class="btn btn-ghost btn-sm" data-action="open-item" data-id="${escapeAttr(otherId)}">Open Match</button></div>
           </div>
         `;
       }).join("")}
@@ -759,15 +774,15 @@ function renderDetailModal(data) {
       ${authorized && c.status === "PENDING" ? `
         <div class="claim-actions">
           <input type="text" class="input" style="max-width:240px;" id="note-${escapeAttr(c.id)}" placeholder="Optional note..." />
-          <button class="btn btn-found btn-sm" onclick="reviewClaim('${escapeAttr(c.id)}', true)">Approve Claim</button>
-          <button class="btn btn-ghost btn-sm" onclick="requestClaimInfo('${escapeAttr(c.id)}')">Request Info</button>
-          <button class="btn btn-danger btn-sm" onclick="reviewClaim('${escapeAttr(c.id)}', false)">Reject</button>
+          <button class="btn btn-found btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="true">Approve Claim</button>
+          <button class="btn btn-ghost btn-sm" data-action="request-claim-info" data-id="${escapeAttr(c.id)}">Request Info</button>
+          <button class="btn btn-danger btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="false">Reject</button>
         </div>
       ` : ""}
       ${authorized && c.status === "AWAITING_HANDOVER" ? `
         <div class="claim-actions">
           <input type="text" class="input" style="max-width:240px;" id="handover-code-${escapeAttr(c.id)}" maxlength="6" inputmode="numeric" placeholder="6-digit handover code" />
-          <button class="btn btn-found btn-sm" onclick="confirmHandover('${escapeAttr(c.id)}')">Confirm Handover</button>
+          <button class="btn btn-found btn-sm" data-action="confirm-handover" data-id="${escapeAttr(c.id)}">Confirm Handover</button>
         </div>
       ` : ""}
     </div>

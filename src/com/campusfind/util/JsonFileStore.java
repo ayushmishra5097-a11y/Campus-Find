@@ -34,7 +34,8 @@ public final class JsonFileStore {
                     PostgresJsonStore.write(databaseUrl, storageKey(storageFile), local);
                     System.out.println("[CampusFind] Migrated local " + storageFile.getFileName() + " to PostgreSQL.");
                 } catch (Exception e) {
-                    System.err.println("Warning: could not migrate " + storageFile.getFileName() + " to PostgreSQL: " + e.getMessage());
+                    System.err.println("Warning: could not migrate " + storageFile.getFileName()
+                            + " to PostgreSQL (" + e.getClass().getSimpleName() + ").");
                 }
             }
             return local;
@@ -51,7 +52,8 @@ public final class JsonFileStore {
             try {
                 PostgresJsonStore.write(databaseUrl, storageKey(storageFile), json);
             } catch (Exception e) {
-                System.err.println("Warning: PostgreSQL write failed; falling back to local JSON: " + e.getMessage());
+                System.err.println("Warning: PostgreSQL write failed (" + e.getClass().getSimpleName()
+                        + "); falling back to local JSON.");
             }
         }
         try {
@@ -77,7 +79,8 @@ public final class JsonFileStore {
             try {
                 PostgresJsonStore.write(databaseUrl, storageKey(storageFile), json);
             } catch (Exception e) {
-                System.err.println("Warning: PostgreSQL write failed; falling back to local JSON: " + e.getMessage());
+                System.err.println("Warning: PostgreSQL write failed (" + e.getClass().getSimpleName()
+                        + "); falling back to local JSON.");
             }
         }
         try {

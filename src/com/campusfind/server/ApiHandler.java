@@ -24,6 +24,7 @@ import com.sun.net.httpserver.HttpHandler;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -458,6 +459,12 @@ public class ApiHandler implements HttpHandler {
         meta.put("statuses", statuses);
         meta.put("env", config.getEnv());
         meta.put("demoMode", config.shouldSeedDemoData());
+        if (config.shouldSeedDemoData()) {
+            meta.put("demoAccounts", Map.of(
+                    "student", Map.of("email", "student@campus.edu", "password", "student123"),
+                    "admin", Map.of("email", "admin@campus.edu", "password", "admin123")
+            ));
+        }
         return meta;
     }
 
@@ -466,6 +473,14 @@ public class ApiHandler implements HttpHandler {
         exchange.getResponseHeaders().set("X-Frame-Options", "DENY");
         exchange.getResponseHeaders().set("Referrer-Policy", "strict-origin-when-cross-origin");
         exchange.getResponseHeaders().set("X-Robots-Tag", "noindex, nofollow");
+        exchange.getResponseHeaders().set("Content-Security-Policy",
+                "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; " +
+                "form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+                "img-src 'self' data: https://res.cloudinary.com; connect-src 'self'");
+        exchange.getResponseHeaders().set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+        if (config.isProd()) {
+            exchange.getResponseHeaders().set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+        }
     }
 
     private boolean isMutating(String method) {
@@ -479,8 +494,33 @@ public class ApiHandler implements HttpHandler {
         String origin = exchange.getRequestHeaders().getFirst("Origin");
         if (origin == null || origin.isBlank()) return true;
         String host = exchange.getRequestHeaders().getFirst("Host");
-        if (origin.startsWith(config.getPublicBaseUrl())) return true;
-        return host != null && (origin.equals("http://" + host) || origin.equals("https://" + host));
+        if (isSameOrigin(origin, config.getPublicBaseUrl())) return true;
+        return host != null && (isSameOrigin(origin, "http://" + host)
+                || isSameOrigin(origin, "https://" + host));
+    }
+
+    private boolean isSameOrigin(String origin, String expectedOrigin) {
+        try {
+            URI actual = URI.create(origin);
+            URI expected = URI.create(expectedOrigin);
+            if (actual.getScheme() == null || actual.getHost() == null
+                    || expected.getScheme() == null || expected.getHost() == null
+                    || actual.getUserInfo() != null || expected.getUserInfo() != null
+                    || (actual.getRawPath() != null && !actual.getRawPath().isEmpty())
+                    || actual.getRawQuery() != null || actual.getRawFragment() != null) {
+                return false;
+            }
+            return actual.getScheme().equalsIgnoreCase(expected.getScheme())
+                    && actual.getHost().equalsIgnoreCase(expected.getHost())
+                    && effectivePort(actual) == effectivePort(expected);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private int effectivePort(URI uri) {
+        if (uri.getPort() >= 0) return uri.getPort();
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
     private String extractSessionToken(HttpExchange exchange) {

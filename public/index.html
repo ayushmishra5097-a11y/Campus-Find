@@ -24,6 +24,7 @@
   <meta property="og:title" content="CampusFind — College Lost &amp; Found Portal" />
   <meta property="og:description" content="Lost something on campus? Report lost items, upload found item photos, verify your student ID, and reclaim belongings safely with ownership proof." />
   <meta property="og:image" content="http://localhost:8080/og-image.svg" />
+  <meta property="og:image:alt" content="CampusFind college lost and found portal" />
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image" />
@@ -144,10 +145,7 @@
             <button class="btn btn-primary btn-lg" id="btnHeroRegister">Create Student Account</button>
             <button class="btn btn-ghost btn-lg" id="btnHeroLogin">Sign In to Portal</button>
           </div>
-          <p class="demo-hint">
-            Quick viva login: <code>student@campus.edu</code> / <code>student123</code> &nbsp;·&nbsp;
-            Admin: <code>admin@campus.edu</code> / <code>admin123</code>
-          </p>
+          <p class="demo-hint hidden" id="demoHint">Local demo sign-in is available in development.</p>
         </div>
 
         <aside class="hero-card" aria-label="Live Campus Activity Summary">
@@ -416,14 +414,14 @@
       <form id="loginForm" class="modal-body">
         <div class="form-group">
           <label for="loginEmail">College / Personal Email</label>
-          <input type="email" id="loginEmail" class="input" required placeholder="student@campus.edu" />
+          <input type="email" id="loginEmail" class="input" required placeholder="you@college.edu" />
         </div>
         <div class="form-group">
           <label for="loginPassword">Password</label>
           <input type="password" id="loginPassword" class="input" required placeholder="Enter your password" />
         </div>
         <button type="submit" class="btn btn-primary btn-block" id="btnLoginSubmit">Sign In</button>
-        <div class="quick-demo">
+        <div class="quick-demo hidden" id="quickDemo">
           <span>Quick Demo Login:</span>
           <button type="button" class="btn btn-ghost btn-sm" id="btnDemoStudent">Student</button>
           <button type="button" class="btn btn-ghost btn-sm" id="btnDemoAdmin">Admin</button>

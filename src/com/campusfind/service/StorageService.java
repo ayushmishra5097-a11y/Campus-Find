@@ -7,7 +7,7 @@ import java.nio.file.Path;
  *
  * Implementations:
  *  - LocalStorageService (development / single-container volume)
- *  - R2StorageService    (Cloudflare R2 / S3-compatible private object storage)
+ *  - CloudinaryStorageService (Cloudinary public photos and PostgreSQL private evidence)
  */
 public interface StorageService {
     String savePublicItemImage(String dataUrl);

@@ -93,7 +93,7 @@ docker run --rm -p 8080:8080 -e APP_ENV=prod campusfind
 
 Set `DATABASE_URL` to a Neon PostgreSQL connection URL for database-backed repository snapshots and private evidence. For persistent public item photos, set `STORAGE_PROVIDER=cloudinary` and configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in Render.
 
-To copy local records to Neon without adding them to GitHub, run `migrate-to-neon.bat` once. It requests the connection URL through hidden PowerShell input and verifies the migrated collections.
+To copy local records to Neon without adding them to GitHub, run `.\migrate-to-neon.bat` in PowerShell from the project folder. It reuses an inherited `DATABASE_URL` or requests it through hidden input when unset, verifies the JDBC driver and database connection before migrating, and validates the migrated collections. Standard Neon `postgresql://` URLs are converted for JDBC and use TLS.
 
 Additional guides:
 

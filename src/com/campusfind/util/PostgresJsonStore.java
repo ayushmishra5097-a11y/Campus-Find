@@ -4,7 +4,17 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
 
 /**
  * Optional Neon/PostgreSQL persistence adapter.
@@ -16,6 +26,130 @@ import java.sql.Statement;
  */
 public final class PostgresJsonStore {
     private PostgresJsonStore() {}
+
+    public static String toJdbcUrl(String databaseUrl) {
+        return parseConnectionString(databaseUrl).jdbcUrl;
+    }
+
+    static ParsedConnection parseConnectionString(String databaseUrl) {
+        if (databaseUrl == null || databaseUrl.isBlank()) {
+            throw new IllegalArgumentException("DATABASE_URL is required.");
+        }
+        String uriText = databaseUrl.trim();
+        if (uriText.regionMatches(true, 0, "jdbc:", 0, "jdbc:".length())) {
+            uriText = uriText.substring("jdbc:".length());
+        }
+
+        URI uri;
+        try {
+            uri = new URI(uriText);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("DATABASE_URL is not a valid PostgreSQL connection URI.");
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null || (!"postgresql".equalsIgnoreCase(scheme) && !"postgres".equalsIgnoreCase(scheme))
+                || uri.getRawFragment() != null) {
+            throw new IllegalArgumentException("DATABASE_URL must be a PostgreSQL URI without a fragment.");
+        }
+
+        String rawUserInfo = uri.getRawUserInfo();
+        int credentialSeparator = rawUserInfo == null ? -1 : rawUserInfo.indexOf(':');
+        if (credentialSeparator <= 0 || credentialSeparator == rawUserInfo.length() - 1) {
+            throw new IllegalArgumentException("DATABASE_URL must contain an encoded username and password.");
+        }
+        String username = decodeUriComponent(rawUserInfo.substring(0, credentialSeparator));
+        String password = decodeUriComponent(rawUserInfo.substring(credentialSeparator + 1));
+        String host = uri.getHost();
+        if (username.isBlank() || password.isBlank() || host == null || host.isBlank()) {
+            throw new IllegalArgumentException("DATABASE_URL must contain valid credentials and a hostname.");
+        }
+
+        int port = uri.getPort() < 0 ? 5432 : uri.getPort();
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("DATABASE_URL contains an invalid PostgreSQL port.");
+        }
+        String rawPath = uri.getRawPath();
+        if (rawPath == null || !rawPath.startsWith("/") || rawPath.length() == 1
+                || rawPath.substring(1).contains("/")) {
+            throw new IllegalArgumentException("DATABASE_URL must contain one database name.");
+        }
+        String databaseName = decodeUriComponent(rawPath.substring(1));
+        if (databaseName.isBlank()) {
+            throw new IllegalArgumentException("DATABASE_URL must contain a database name.");
+        }
+
+        Map<String, String> parameters = parseConnectionParameters(uri.getRawQuery());
+        String sslMode = parameters.get("sslmode");
+        if (sslMode == null) {
+            sslMode = "require";
+            parameters.put("sslmode", sslMode);
+        }
+        String normalizedSslMode = sslMode.toLowerCase(Locale.ROOT);
+        if (!"require".equals(normalizedSslMode) && !"verify-ca".equals(normalizedSslMode)
+                && !"verify-full".equals(normalizedSslMode)) {
+            throw new IllegalArgumentException("DATABASE_URL must require TLS (sslmode=require or stronger).");
+        }
+        String channelBinding = parameters.get("channelBinding");
+        if (channelBinding != null && !Set.of("disable", "prefer", "require")
+                .contains(channelBinding.toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("DATABASE_URL contains an unsupported channel-binding mode.");
+        }
+
+        Properties properties = new Properties();
+        properties.setProperty("user", username);
+        properties.setProperty("password", password);
+        parameters.forEach(properties::setProperty);
+
+        String jdbcHost = host.indexOf(':') >= 0 && !host.startsWith("[") ? "[" + host + "]" : host;
+        String jdbcUrl = "jdbc:postgresql://" + jdbcHost + ":" + port + rawPath
+                + "?sslmode=" + normalizedSslMode;
+        return new ParsedConnection(jdbcUrl, databaseName, properties);
+    }
+
+    private static Map<String, String> parseConnectionParameters(String rawQuery) {
+        Map<String, String> parameters = new LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isEmpty()) return parameters;
+
+        for (String pair : rawQuery.split("&", -1)) {
+            int separator = pair.indexOf('=');
+            if (pair.isEmpty() || separator <= 0) {
+                throw new IllegalArgumentException("DATABASE_URL contains an invalid connection parameter.");
+            }
+            String name = normalizeParameterName(decodeUriComponent(pair.substring(0, separator)));
+            String value = decodeUriComponent(pair.substring(separator + 1));
+            if (name.isBlank() || "user".equalsIgnoreCase(name) || "password".equalsIgnoreCase(name)
+                    || parameters.putIfAbsent(name, value) != null) {
+                throw new IllegalArgumentException("DATABASE_URL contains a duplicate or unsupported credential parameter.");
+            }
+        }
+        return parameters;
+    }
+
+    private static String normalizeParameterName(String name) {
+        if ("sslmode".equalsIgnoreCase(name)) return "sslmode";
+        if ("channel_binding".equalsIgnoreCase(name) || "channelbinding".equalsIgnoreCase(name)) {
+            return "channelBinding";
+        }
+        return name;
+    }
+
+    private static String decodeUriComponent(String value) {
+        try {
+            return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("DATABASE_URL contains invalid percent-encoding.");
+        }
+    }
+
+    public static void testConnection(String databaseUrl) throws Exception {
+        try (Connection connection = open(databaseUrl);
+             Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("SELECT 1")) {
+            if (!result.next() || result.getInt(1) != 1) {
+                throw new SQLException("Neon connectivity test did not return the expected result.");
+            }
+        }
+    }
 
     public static synchronized void ensureSchema(String databaseUrl) throws Exception {
         try (Connection connection = open(databaseUrl);
@@ -42,7 +176,7 @@ public final class PostgresJsonStore {
                 }
             }
         } catch (Exception e) {
-            System.err.println("Warning: PostgreSQL read failed for '" + key + "': " + e.getMessage());
+            System.err.println("Warning: PostgreSQL read failed for '" + key + "' (" + e.getClass().getSimpleName() + ").");
         }
         return null;
     }
@@ -54,6 +188,18 @@ public final class PostgresJsonStore {
                      "INSERT INTO campusfind_json_store(store_key, json_payload, updated_at) " +
                      "VALUES (?, CAST(? AS JSONB), NOW()) " +
                      "ON CONFLICT(store_key) DO UPDATE SET json_payload = EXCLUDED.json_payload, updated_at = NOW()")) {
+            statement.setString(1, key);
+            statement.setString(2, json);
+            statement.executeUpdate();
+        }
+    }
+
+    public static void writeIfAbsent(String databaseUrl, String key, String json) throws Exception {
+        ensureSchema(databaseUrl);
+        try (Connection connection = open(databaseUrl);
+             PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO campusfind_json_store(store_key, json_payload, updated_at) " +
+                     "VALUES (?, CAST(? AS JSONB), NOW()) ON CONFLICT(store_key) DO NOTHING")) {
             statement.setString(1, key);
             statement.setString(2, json);
             statement.executeUpdate();
@@ -101,7 +247,31 @@ public final class PostgresJsonStore {
     }
 
     private static Connection open(String databaseUrl) throws Exception {
-        Class.forName("org.postgresql.Driver");
-        return DriverManager.getConnection(databaseUrl);
+        ParsedConnection parsed = parseConnectionString(databaseUrl);
+        try {
+            Class.forName("org.postgresql.Driver");
+        } catch (ClassNotFoundException e) {
+            throw new IllegalStateException("PostgreSQL JDBC driver is missing from the runtime classpath.");
+        }
+        try {
+            return DriverManager.getConnection(parsed.jdbcUrl, parsed.properties);
+        } catch (SQLException e) {
+            throw new SQLException(
+                    "PostgreSQL connection failed. Check the Neon URL, credentials, TLS settings, and network.",
+                    e.getSQLState()
+            );
+        }
+    }
+
+    static final class ParsedConnection {
+        final String jdbcUrl;
+        final String databaseName;
+        final Properties properties;
+
+        private ParsedConnection(String jdbcUrl, String databaseName, Properties properties) {
+            this.jdbcUrl = jdbcUrl;
+            this.databaseName = databaseName;
+            this.properties = properties;
+        }
     }
 }

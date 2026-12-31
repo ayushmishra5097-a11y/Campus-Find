@@ -51,8 +51,16 @@ public class StaticFileHandler implements HttpHandler {
     @Override
     public void handle(HttpExchange exchange) throws IOException {
         exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
-        exchange.getResponseHeaders().set("X-Frame-Options", "SAMEORIGIN");
+        exchange.getResponseHeaders().set("X-Frame-Options", "DENY");
         exchange.getResponseHeaders().set("Referrer-Policy", "strict-origin-when-cross-origin");
+        exchange.getResponseHeaders().set("Content-Security-Policy",
+                "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; " +
+                "form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+                "img-src 'self' data: https://res.cloudinary.com; connect-src 'self'");
+        exchange.getResponseHeaders().set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+        if (publicBaseUrl.regionMatches(true, 0, "https://", 0, "https://".length())) {
+            exchange.getResponseHeaders().set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+        }
 
         String rawPath = exchange.getRequestURI().getPath();
         String relPath = rawPath.startsWith(urlPrefix) ? rawPath.substring(urlPrefix.length()) : rawPath;
@@ -79,7 +87,8 @@ public class StaticFileHandler implements HttpHandler {
         String contentType = detectContentType(fileName);
         byte[] content;
 
-        if (fileName.equals("index.html") || fileName.equals("robots.txt") || fileName.equals("sitemap.xml")) {
+        if (fileName.equals("index.html") || fileName.equals("robots.txt") || fileName.equals("sitemap.xml")
+                || fileName.endsWith(".css") || fileName.endsWith(".js")) {
             String text = Files.readString(target, StandardCharsets.UTF_8);
             text = text.replace("http://localhost:8080", publicBaseUrl);
             content = text.getBytes(StandardCharsets.UTF_8);

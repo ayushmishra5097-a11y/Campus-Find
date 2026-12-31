@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.regex.Pattern;
@@ -34,6 +35,10 @@ public class AuthService {
     private static final long OTP_TTL_MILLIS = 10 * 60 * 1000L;
     private static final int OTP_MAX_ATTEMPTS = 5;
     private static final long SESSION_TTL_MILLIS = 24 * 60 * 60 * 1000L;
+    private static final Set<String> DEMO_ACCOUNT_EMAILS = Set.of(
+            "student@campus.edu",
+            "admin@campus.edu"
+    );
 
     private record OtpEntry(String code, long expiresAtMillis, boolean verified, int attempts) {}
     private record SessionEntry(String userId, long expiresAtMillis) {}
@@ -66,6 +71,9 @@ public class AuthService {
 
     public Map<String, Object> sendEmailOtp(String rawEmail) {
         String email = validateEmail(rawEmail);
+        if (config.isProd() && !emailService.isLiveEmailEnabled()) {
+            throw new CampusFindException("Student email verification is not configured.", 503);
+        }
         if (userRepo.findByEmail(email).isPresent()) {
             throw new ValidationException("An account with this email already exists. Please sign in instead.");
         }
@@ -73,7 +81,12 @@ public class AuthService {
         long expiresAt = System.currentTimeMillis() + OTP_TTL_MILLIS;
         otpStore.put(email, new OtpEntry(code, expiresAt, false, 0));
 
-        emailService.sendOtpEmail(email, code, 10);
+        try {
+            emailService.sendOtpEmail(email, code, 10);
+        } catch (RuntimeException e) {
+            otpStore.remove(email);
+            throw e;
+        }
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("email", email);
@@ -206,6 +219,10 @@ public class AuthService {
 
         if (password == null || password.isBlank()) {
             throw new ValidationException("Password is required.");
+        }
+        if (isDisabledProductionDemoAccount(email)) {
+            recordLoginFailure(rateKey);
+            throw new UnauthorizedException("Invalid email or password.");
         }
 
         User user = userRepo.findByEmail(email).orElse(null);
@@ -409,33 +426,87 @@ public class AuthService {
         return value.trim();
     }
 
+    private boolean isDisabledProductionDemoAccount(String email) {
+        return config.isProd()
+                && DEMO_ACCOUNT_EMAILS.contains(email)
+                && !email.equalsIgnoreCase(config.getAdminEmail().trim());
+    }
+
+    private int revokeSessionsForUser(String userId) {
+        int previousSize = sessions.size();
+        sessions.entrySet().removeIf(entry -> entry.getValue().userId().equals(userId));
+        return previousSize - sessions.size();
+    }
+
     /**
      * In DEV mode only: ensures demo accounts exist.
-     * In PROD mode: creates Admin ONLY if ADMIN_EMAIL & ADMIN_PASSWORD env vars are provided.
-     * Never hardcodes sample admin passwords in production!
+     * In PROD mode, the configured administrator credentials are authoritative.
      */
     private void ensureBootstrapAccounts() {
         if (config.isProd()) {
-            String adminEmail = config.getAdminEmail();
+            String configuredEmail = config.getAdminEmail();
             String adminPassword = config.getAdminPassword();
-            if (!adminEmail.isEmpty() && !adminPassword.isEmpty() && userRepo.findByEmail(adminEmail).isEmpty()) {
-                User admin = new User();
-                admin.setId("USR-1000");
+            if (configuredEmail.isBlank() || adminPassword.isBlank()) {
+                throw new IllegalStateException("Production requires ADMIN_EMAIL and ADMIN_PASSWORD.");
+            }
+            if (adminPassword.length() < 12) {
+                throw new IllegalStateException("Production ADMIN_PASSWORD must be at least 12 characters.");
+            }
+
+            String adminEmail = validateEmail(configuredEmail);
+            User admin = userRepo.findByEmail(adminEmail).orElse(null);
+            boolean newAdmin = admin == null;
+            if (newAdmin) {
+                admin = new User();
+                admin.setId(userRepo.nextId());
                 admin.setFullName("Campus Admin");
-                admin.setEmail(adminEmail.toLowerCase());
-                admin.setEmailVerified(true);
-                admin.setIdentityStatus(IdentityStatus.VERIFIED);
+                admin.setEmail(adminEmail);
                 admin.setRollNo("ADMIN-01");
                 admin.setDepartment("Administration");
                 admin.setSemester("Staff");
                 admin.setCollegeName("CampusFind");
                 admin.setPhone("");
-                admin.setRole(User.ROLE_ADMIN);
+                admin.setCreatedAt(Instant.now().toString());
+            }
+
+            boolean passwordChanged = !SecurityUtil.verify(
+                    adminPassword,
+                    admin.getPasswordSalt(),
+                    admin.getPasswordHash()
+            );
+            boolean accessChanged = !admin.isAdmin();
+            boolean changed = newAdmin || passwordChanged || accessChanged
+                    || !adminEmail.equalsIgnoreCase(admin.getEmail())
+                    || !admin.isEmailVerified()
+                    || admin.getIdentityStatus() != IdentityStatus.VERIFIED;
+            if (passwordChanged) {
                 String salt = SecurityUtil.generateSalt();
                 admin.setPasswordSalt(salt);
                 admin.setPasswordHash(SecurityUtil.hashWithSalt(adminPassword, salt));
-                admin.setCreatedAt(Instant.now().toString());
+            }
+            admin.setEmail(adminEmail);
+            admin.setEmailVerified(true);
+            admin.setIdentityStatus(IdentityStatus.VERIFIED);
+            admin.setRole(User.ROLE_ADMIN);
+            if (changed) {
                 userRepo.save(admin);
+            }
+
+            boolean sessionsChanged = false;
+            if (!newAdmin && (passwordChanged || accessChanged)) {
+                sessionsChanged |= revokeSessionsForUser(admin.getId()) > 0;
+            }
+            for (String demoEmail : DEMO_ACCOUNT_EMAILS) {
+                if (!demoEmail.equalsIgnoreCase(adminEmail)) {
+                    sessionsChanged |= userRepo.findByEmail(demoEmail)
+                            .map(user -> revokeSessionsForUser(user.getId()) > 0)
+                            .orElse(false);
+                }
+            }
+            if (sessionsChanged) {
+                persistSessions();
+            }
+            if (newAdmin) {
                 System.out.println("[CampusFind PROD] Bootstrapped admin account from environment variables.");
             }
             return;

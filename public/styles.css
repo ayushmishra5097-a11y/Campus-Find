@@ -24,6 +24,10 @@
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html { scroll-behavior: smooth; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 3px solid #0f766e;
+  outline-offset: 2px;
+}
 
 body {
   font-family: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
@@ -849,11 +853,30 @@ body {
   .activity-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {
+  .container { padding: 0 16px; }
+  .navbar-inner { height: auto; min-height: 68px; flex-wrap: wrap; gap: 8px; padding: 8px 0; }
+  .brand { gap: 8px; }
+  .brand-icon { width: 34px; height: 34px; }
+  .brand-name { font-size: 1.05rem; }
+  .brand-tag { font-size: 0.64rem; }
+  .nav-links { flex: 0 0 auto; gap: 0; }
   .nav-links a { display: none; }
+  #btnOpenRegister { display: none; }
+  .nav-auth { width: 100%; justify-content: flex-start; }
+  .user-pill { max-width: 100%; min-width: 0; }
+  .user-info { min-width: 0; }
+  .user-name { max-width: 45vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .steps-grid { grid-template-columns: 1fr; }
   .features-grid { grid-template-columns: 1fr; }
   .stats-grid { grid-template-columns: repeat(2, 1fr); }
   .filters-bar { grid-template-columns: 1fr; }
   .form-row.two-col { grid-template-columns: 1fr; }
   .detail-grid { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

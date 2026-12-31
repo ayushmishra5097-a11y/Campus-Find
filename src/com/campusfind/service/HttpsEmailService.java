@@ -1,6 +1,7 @@
 package com.campusfind.service;
 
 import com.campusfind.config.AppConfig;
+import com.campusfind.exception.CampusFindException;
 import com.campusfind.util.SimpleJson;
 
 import java.net.URI;
@@ -39,7 +40,9 @@ public class HttpsEmailService implements EmailService {
         String text = "Your CampusFind email verification code is " + otpCode
                 + ". It expires in " + expiresMinutes + " minutes. "
                 + "If you did not request this, you can safely ignore this email.";
-        sendJson(recipientEmail, subject, text);
+        if (!sendJson(recipientEmail, subject, text)) {
+            throw new CampusFindException("Verification email could not be sent. Please try again later.", 502);
+        }
     }
 
     @Override
@@ -49,13 +52,15 @@ public class HttpsEmailService implements EmailService {
 
     @Override
     public boolean isLiveEmailEnabled() {
-        return apiKey != null && !apiKey.isBlank();
+        return apiKey != null && !apiKey.isBlank()
+                && fromEmail != null && !fromEmail.isBlank()
+                && !fromEmail.toLowerCase(java.util.Locale.ROOT).endsWith(".local");
     }
 
-    private void sendJson(String to, String subject, String text) {
+    private boolean sendJson(String to, String subject, String text) {
         if (!isLiveEmailEnabled()) {
-            System.err.println("[CampusFind HTTPS Email] EMAIL_API_KEY missing; skipped send to " + to);
-            return;
+            System.err.println("[CampusFind HTTPS Email] Live email configuration is incomplete.");
+            return false;
         }
         try {
             Map<String, Object> payload = new LinkedHashMap<>();
@@ -74,10 +79,17 @@ public class HttpsEmailService implements EmailService {
 
             HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-                System.err.println("[CampusFind HTTPS Email] Failed (" + resp.statusCode() + "): " + resp.body());
+                System.err.println("[CampusFind HTTPS Email] Provider request failed (HTTP "
+                        + resp.statusCode() + ").");
+                return false;
             }
+            return true;
         } catch (Exception e) {
-            System.err.println("[CampusFind HTTPS Email] Error sending to " + to + ": " + e.getMessage());
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            System.err.println("[CampusFind HTTPS Email] Provider request failed (" + e.getClass().getSimpleName() + ").");
+            return false;
         }
     }
 }

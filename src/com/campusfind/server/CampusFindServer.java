@@ -116,8 +116,7 @@ public class CampusFindServer {
         System.out.println("  Listening on : http://" + config.getHost() + ":" + config.getPort());
         System.out.println("  Public URL   : " + config.getPublicBaseUrl());
         if (config.shouldSeedDemoData()) {
-            System.out.println("  Demo Student : student@campus.edu / student123");
-            System.out.println("  Demo Admin   : admin@campus.edu   / admin123");
+            System.out.println("  Demo accounts: available in local development");
         }
         System.out.println("  Health Check : /health");
         System.out.println("========================================================");

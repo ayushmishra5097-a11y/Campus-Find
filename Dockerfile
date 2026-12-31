@@ -15,7 +15,8 @@ COPY --from=build /build/target/classes ./out
 COPY --from=build /build/dependencies ./lib
 COPY --from=build /build/public ./public
 
-# Records must be migrated to Neon before deployment. Uploaded files need persistent disk or external storage.
+# Public photos use Cloudinary; private evidence and repository snapshots use Neon.
+# Local upload directories are temporary staging/cache paths on Render's free filesystem.
 RUN mkdir -p ./data ./uploads/items ./uploads/private
 
 ENV APP_ENV=prod HOST=0.0.0.0 PORT=8080

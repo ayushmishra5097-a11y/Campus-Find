@@ -33,7 +33,11 @@ services:
       - key: ADMIN_PASSWORD
         sync: false
       - key: EMAIL_PROVIDER
-        value: dev
+        sync: false
+      - key: EMAIL_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
       - key: STORAGE_PROVIDER
         value: cloudinary
       - key: CLOUDINARY_CLOUD_NAME

@@ -25,6 +25,7 @@ import com.campusfind.util.SimpleJson;
 
 import java.nio.file.Path;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -43,6 +44,24 @@ public class Main {
         }
 
         try {
+            if (config.isProd() && !migrateOnly) {
+                String databaseUrl = config.getDatabaseUrl();
+                if (databaseUrl.isBlank()) {
+                    throw new IllegalStateException("DATABASE_URL is required in production.");
+                }
+                PostgresJsonStore.testConnection(databaseUrl);
+                System.out.println("[CampusFind] PostgreSQL connectivity verified (credentials not displayed).");
+            }
+
+            if (migrateOnly) {
+                String databaseUrl = config.getDatabaseUrl();
+                if (databaseUrl.isBlank()) {
+                    throw new IllegalStateException("DATABASE_URL is empty; migration stopped before reading local records.");
+                }
+                PostgresJsonStore.testConnection(databaseUrl);
+                System.out.println("[CampusFind] Neon connectivity verified (credentials not displayed).");
+            }
+
             Path dataDir = config.getDataDir();
 
             // 1. Repositories (thread-safe memory + atomic JSON persistence)
@@ -92,7 +111,7 @@ public class Main {
 
         } catch (Exception e) {
             System.err.println("Failed to start CampusFind: " + e.getMessage());
-            e.printStackTrace();
+            if (!migrateOnly) e.printStackTrace();
             System.exit(1);
         }
     }
@@ -102,10 +121,18 @@ public class Main {
         if (databaseUrl.isBlank()) {
             throw new IllegalStateException("Set DATABASE_URL before migrating local records.");
         }
-        for (String key : new String[]{"users", "items", "claims"}) {
+        for (String key : new String[]{"users", "items", "claims", "notifications", "abuse_reports"}) {
             String migrated = PostgresJsonStore.read(databaseUrl, key);
             if (migrated == null) {
-                throw new IllegalStateException("Local " + key + ".json was not migrated to Neon.");
+                Path localFile = config.getDataDir().resolve(key + ".json");
+                if (Files.exists(localFile) && !Files.readString(localFile).isBlank()) {
+                    throw new IllegalStateException("Local " + key + ".json was not migrated to Neon.");
+                }
+                PostgresJsonStore.writeIfAbsent(databaseUrl, key, "[]");
+                migrated = PostgresJsonStore.read(databaseUrl, key);
+                if (migrated == null) {
+                    throw new IllegalStateException("Could not verify the " + key + " collection in Neon.");
+                }
             }
             int recordCount = SimpleJson.parseArray(migrated).size();
             System.out.println("[CampusFind] Verified " + recordCount + " " + key + " records in Neon.");
@@ -132,12 +159,16 @@ public class Main {
                     String key = directory.equals(privateDir)
                             ? "/api/files/private/" + path.getFileName()
                             : "/uploads/" + path.getFileName();
+                    byte[] imageBytes = Files.readAllBytes(path);
                     PostgresJsonStore.writePrivateImage(
                             databaseUrl,
                             key,
                             imageContentType(extension),
-                            Files.readAllBytes(path)
+                            imageBytes
                     );
+                    if (!Arrays.equals(imageBytes, PostgresJsonStore.readPrivateImage(databaseUrl, key))) {
+                        throw new IllegalStateException("Private image verification failed: " + path.getFileName());
+                    }
                     migrated++;
                 }
             }

@@ -8,6 +8,8 @@ import com.campusfind.exception.ValidationException;
 import com.campusfind.service.LocalStorageService;
 import com.campusfind.repository.FileItemRepository;
 import com.campusfind.service.MatchingService;
+import com.campusfind.util.PostgresJsonStore;
+import com.campusfind.util.PostgresJsonStoreParsingTest;
 import com.campusfind.util.SecurityUtil;
 import com.campusfind.util.SimpleJson;
 
@@ -24,6 +26,7 @@ public class CampusFindTestMain {
         testMatchingAlgorithm();
         testJsonRoundTrip();
         testImageContentValidation();
+        testPostgresUrlNormalization();
         System.out.println("PASS: " + assertions + " CampusFind assertions");
     }
 
@@ -90,6 +93,38 @@ public class CampusFindTestMain {
             Files.deleteIfExists(temp);
         }
         check(rejected, "image MIME declarations must not bypass binary signature validation");
+    }
+
+    private static void testPostgresUrlNormalization() {
+        String neonUrl = "postgresql://user:dummy@ep-example.neon.tech/campus?sslmode=require&channel_binding=require";
+        check(
+                "jdbc:postgresql://ep-example.neon.tech:5432/campus?sslmode=require"
+                        .equals(PostgresJsonStore.toJdbcUrl(neonUrl)),
+                "Neon PostgreSQL URLs must produce a credential-free JDBC URL with the default port"
+        );
+        check(
+                "jdbc:postgresql://db.example:6543/campus?sslmode=verify-full"
+                        .equals(PostgresJsonStore.toJdbcUrl(
+                                "jdbc:postgresql://user:dummy@db.example:6543/campus?sslmode=verify-full")),
+                "existing stronger TLS mode must be retained"
+        );
+        assertions += PostgresJsonStoreParsingTest.run();
+
+        boolean blankRejected = false;
+        try {
+            PostgresJsonStore.toJdbcUrl(" ");
+        } catch (IllegalArgumentException e) {
+            blankRejected = true;
+        }
+        check(blankRejected, "blank database URLs must be rejected before connecting");
+
+        boolean insecureRejected = false;
+        try {
+            PostgresJsonStore.toJdbcUrl("postgresql://user:dummy@db.example/campus?sslmode=disable");
+        } catch (IllegalArgumentException e) {
+            insecureRejected = true;
+        }
+        check(insecureRejected, "database URLs without required TLS must be rejected");
     }
 
     private static void check(boolean condition, String message) {
