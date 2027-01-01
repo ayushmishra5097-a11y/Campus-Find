@@ -828,6 +828,15 @@ body {
 .detail-kv strong { color: var(--muted); font-weight: 600; }
 .meta-pill { display: inline-block; font-size: 0.74rem; font-weight: 700; color: var(--primary); background: var(--primary-soft); padding: 2px 9px; border-radius: 999px; margin-bottom: 4px; }
 
+.stats-status {
+  min-height: 1em;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.stats-status:empty { display: none; }
+
 .hidden { display: none !important; }
 
 /* Toasts */

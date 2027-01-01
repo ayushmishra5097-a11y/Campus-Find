@@ -12,7 +12,7 @@ const CATEGORY_SVGS = {
   OTHER: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>`
 };
 
-localStorage.removeItem("campusfind_token");
+clearLegacyToken();
 let currentUser = null;
 let meta = { categories: [], locations: [], statuses: [] };
 let verifiedRegEmail = "";
@@ -25,7 +25,11 @@ let profileIdCardDataUrl = "";
 
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
-  await Promise.all([loadMeta(), loadPublicStats()]);
+  const initialization = await Promise.allSettled([loadMeta(), loadPublicStats()]);
+  if (initialization[0].status === "rejected") {
+    console.error("CampusFind options could not be loaded.", initialization[0].reason);
+    showToast("Some campus options could not be loaded. Please reload.", "error");
+  }
   await restoreSession();
 });
 
@@ -145,36 +149,55 @@ async function apiFetch(url, options = {}) {
       clearSession();
       renderAuthState();
     }
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const error = new Error(data.error || `Request failed (${res.status})`);
+    error.status = res.status;
+    throw error;
   }
   return data;
 }
 
 // ---------- Session & Auth ----------
 async function restoreSession() {
+  let user;
   try {
-    const { user } = await apiFetch("/api/auth/me");
-    currentUser = user;
-    renderAuthState();
-    await refreshDashboard();
-  } catch {
+    ({ user } = await apiFetch("/api/auth/me"));
+  } catch (error) {
     clearSession();
     renderAuthState();
+    if (error.status !== 401) {
+      console.error("CampusFind session could not be restored.", error);
+      showToast("Your session could not be checked. Please sign in again.", "error");
+    }
+    return;
   }
+
+  currentUser = user;
+  renderAuthState();
+  await refreshDashboard();
 }
 
 function renderAuthState() {
   const loggedIn = Boolean(currentUser);
+  const isAdmin = loggedIn && currentUser.role === "ADMIN";
   document.getElementById("guestNav").classList.toggle("hidden", loggedIn);
   document.getElementById("authNav").classList.toggle("hidden", !loggedIn);
   document.getElementById("landingView").classList.toggle("hidden", loggedIn);
   document.getElementById("appView").classList.toggle("hidden", !loggedIn);
+  document.getElementById("tabBtnAdmin").classList.toggle("hidden", !isAdmin);
+
+  if (!isAdmin) {
+    document.getElementById("adminClaimsList").replaceChildren();
+    document.getElementById("adminStudentsList").replaceChildren();
+    document.getElementById("adminAbuseList").replaceChildren();
+    if (document.getElementById("tab-admin").classList.contains("active")) {
+      switchTab("browse");
+    }
+  }
 
   if (loggedIn) {
     document.getElementById("userAvatar").textContent = (currentUser.fullName || "S").charAt(0).toUpperCase();
     document.getElementById("userDisplayName").textContent = currentUser.fullName;
     document.getElementById("userDisplayRoll").textContent = currentUser.role === "ADMIN" ? "ADMIN" : currentUser.rollNo;
-    document.getElementById("tabBtnAdmin").classList.toggle("hidden", currentUser.role !== "ADMIN");
   }
 }
 
@@ -323,7 +346,15 @@ async function logout() {
 
 function clearSession() {
   currentUser = null;
-  localStorage.removeItem("campusfind_token");
+  clearLegacyToken();
+}
+
+function clearLegacyToken() {
+  try {
+    localStorage.removeItem("campusfind_token");
+  } catch (error) {
+    console.warn("Could not clear the obsolete browser token; cookie authentication remains active.", error);
+  }
 }
 
 // ---------- Data Loading ----------
@@ -351,32 +382,59 @@ function populateSelect(id, options, includeAll, allLabel) {
 }
 
 async function loadPublicStats() {
-  const s = await apiFetch("/api/stats");
-  document.getElementById("landLost").textContent = s.lostOpen ?? 0;
-  document.getElementById("landFound").textContent = s.foundOpen ?? 0;
-  document.getElementById("landReturned").textContent = s.returned ?? 0;
-  document.getElementById("landStudents").textContent = s.verifiedStudents ?? 0;
+  const status = document.getElementById("publicStatsStatus");
+  status.textContent = "Loading campus activity…";
+  try {
+    const s = await apiFetch("/api/stats");
+    document.getElementById("landLost").textContent = s.lostOpen;
+    document.getElementById("landFound").textContent = s.foundOpen;
+    document.getElementById("landReturned").textContent = s.returned;
+    document.getElementById("landStudents").textContent = s.verifiedStudents;
+    status.textContent = "";
+  } catch (error) {
+    document.getElementById("landLost").textContent = "--";
+    document.getElementById("landFound").textContent = "--";
+    document.getElementById("landReturned").textContent = "--";
+    document.getElementById("landStudents").textContent = "--";
+    status.textContent = "Campus activity is temporarily unavailable.";
+    console.error("Public CampusFind statistics could not be loaded.", error);
+  }
 }
 
 async function refreshDashboard() {
   if (!currentUser) return;
-  const tasks = [loadStats(), loadItems(), loadMatches()];
-  await Promise.all(tasks);
+  const results = await Promise.allSettled([loadStats(), loadItems(), loadMatches()]);
+  if (results.some(result => result.status === "rejected")) {
+    const errors = results
+      .filter(result => result.status === "rejected")
+      .map(result => result.reason);
+    console.error("Some CampusFind dashboard data could not be loaded.", errors);
+    showToast("Some dashboard information could not be loaded.", "error");
+  }
 }
 
 async function loadStats() {
-  const s = await apiFetch("/api/stats");
-  document.getElementById("statLost").textContent = s.lostOpen ?? 0;
-  document.getElementById("statFound").textContent = s.foundOpen ?? 0;
-  document.getElementById("statPending").textContent = s.pendingClaims ?? 0;
-  document.getElementById("statReturned").textContent = s.returned ?? 0;
-  document.getElementById("landLost").textContent = s.lostOpen ?? 0;
-  document.getElementById("landFound").textContent = s.foundOpen ?? 0;
-  document.getElementById("landReturned").textContent = s.returned ?? 0;
-  document.getElementById("landStudents").textContent = s.verifiedStudents ?? 0;
+  const status = document.getElementById("dashboardStatsStatus");
+  status.textContent = "Loading dashboard statistics…";
+  try {
+    const s = await apiFetch("/api/stats");
+    document.getElementById("statLost").textContent = s.lostOpen;
+    document.getElementById("statFound").textContent = s.foundOpen;
+    document.getElementById("statPending").textContent = s.pendingClaims;
+    document.getElementById("statReturned").textContent = s.returned;
+    status.textContent = "";
+  } catch (error) {
+    document.getElementById("statLost").textContent = "--";
+    document.getElementById("statFound").textContent = "--";
+    document.getElementById("statPending").textContent = "--";
+    document.getElementById("statReturned").textContent = "--";
+    status.textContent = "Dashboard statistics are temporarily unavailable.";
+    throw error;
+  }
 }
 
 function switchTab(name) {
+  if (name === "admin" && (!currentUser || currentUser.role !== "ADMIN")) return;
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
   document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + name));
   if (name === "matches") loadMatches();

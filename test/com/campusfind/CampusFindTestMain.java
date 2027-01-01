@@ -6,17 +6,26 @@ import com.campusfind.model.ItemCategory;
 import com.campusfind.model.CampusLocation;
 import com.campusfind.exception.ValidationException;
 import com.campusfind.service.LocalStorageService;
+import com.campusfind.server.StaticFileHandler;
 import com.campusfind.repository.FileItemRepository;
 import com.campusfind.service.MatchingService;
 import com.campusfind.util.PostgresJsonStore;
 import com.campusfind.util.PostgresJsonStoreParsingTest;
 import com.campusfind.util.SecurityUtil;
 import com.campusfind.util.SimpleJson;
+import com.sun.net.httpserver.HttpServer;
 
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class CampusFindTestMain {
     private static int assertions;
@@ -27,6 +36,7 @@ public class CampusFindTestMain {
         testJsonRoundTrip();
         testImageContentValidation();
         testPostgresUrlNormalization();
+        testStaticAssetDelivery();
         System.out.println("PASS: " + assertions + " CampusFind assertions");
     }
 
@@ -125,6 +135,74 @@ public class CampusFindTestMain {
             insecureRejected = true;
         }
         check(insecureRejected, "database URLs without required TLS must be rejected");
+    }
+
+    private static void testStaticAssetDelivery() throws Exception {
+        String publicUrl = "https://campusfind.example";
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", new StaticFileHandler(Path.of("public"), "/", true, publicUrl));
+        server.start();
+        try {
+            HttpClient client = HttpClient.newHttpClient();
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+            HttpResponse<String> page = client.send(
+                    HttpRequest.newBuilder(base.resolve("/")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            check(page.statusCode() == 200, "the landing page must be served successfully");
+            check("no-cache".equals(page.headers().firstValue("Cache-Control").orElse("")),
+                    "HTML must revalidate so it can select matching assets");
+            check(page.body().contains(".hidden, [hidden] { display: none !important; }"),
+                    "initial hidden states must remain protected if external CSS fails");
+            check(page.body().contains(".tab-panel:not(.active) { display: none !important; }"),
+                    "inactive and unauthorized panels must remain hidden without external CSS");
+
+            String stylesUrl = versionedAssetUrl(page.body(), "styles.css");
+            String appUrl = versionedAssetUrl(page.body(), "app.js");
+            for (Map.Entry<String, String> asset : Map.of(
+                    stylesUrl, "text/css",
+                    appUrl, "application/javascript"
+            ).entrySet()) {
+                HttpResponse<String> response = client.send(
+                        HttpRequest.newBuilder(base.resolve(asset.getKey())).GET().build(),
+                        HttpResponse.BodyHandlers.ofString()
+                );
+                check(response.statusCode() == 200, "versioned static assets must be served");
+                check(response.headers().firstValue("Content-Type").orElse("").startsWith(asset.getValue()),
+                        "versioned static assets must use the correct MIME type");
+                check(response.headers().firstValue("Cache-Control").orElse("")
+                                .equals("public, max-age=31536000, immutable"),
+                        "content-hashed assets may be cached immutably");
+            }
+
+            HttpResponse<String> staleAsset = client.send(
+                    HttpRequest.newBuilder(base.resolve("/styles.css?v=stale")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            check("no-cache".equals(staleAsset.headers().firstValue("Cache-Control").orElse("")),
+                    "unmatched asset versions must not be cached immutably");
+            HttpResponse<String> missingAsset = client.send(
+                    HttpRequest.newBuilder(base.resolve("/missing.css")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            check(missingAsset.statusCode() == 404, "missing asset paths must not fall back to HTML");
+            HttpResponse<String> route = client.send(
+                    HttpRequest.newBuilder(base.resolve("/student/home")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            check(route.statusCode() == 200 && route.body().contains("<!DOCTYPE html>"),
+                    "extensionless client routes must retain the HTML fallback");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static String versionedAssetUrl(String html, String filename) {
+        Matcher matcher = Pattern.compile("/" + Pattern.quote(filename) + "\\?v=([a-f0-9]{64})").matcher(html);
+        if (!matcher.find()) {
+            throw new AssertionError("HTML must include a SHA-256 asset version for " + filename);
+        }
+        return "/" + filename + "?v=" + matcher.group(1);
     }
 
     private static void check(boolean condition, String message) {

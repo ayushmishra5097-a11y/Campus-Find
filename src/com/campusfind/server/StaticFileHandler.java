@@ -4,9 +4,12 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.Map;
 
 /**
@@ -75,7 +78,7 @@ public class StaticFileHandler implements HttpHandler {
             return;
         }
         if (!Files.exists(target) || Files.isDirectory(target)) {
-            if (spaFallback) {
+            if (spaFallback && !looksLikeAssetPath(relPath)) {
                 target = baseDir.resolve("index.html");
             } else {
                 sendText(exchange, 404, "File not found");
@@ -91,8 +94,17 @@ public class StaticFileHandler implements HttpHandler {
                 || fileName.endsWith(".css") || fileName.endsWith(".js")) {
             String text = Files.readString(target, StandardCharsets.UTF_8);
             text = text.replace("http://localhost:8080", publicBaseUrl);
+            if (fileName.equals("index.html")) {
+                text = text.replace("__STYLES_VERSION__", assetVersion(baseDir.resolve("styles.css")));
+                text = text.replace("__APP_VERSION__", assetVersion(baseDir.resolve("app.js")));
+            }
             content = text.getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+            if ((fileName.endsWith(".css") || fileName.endsWith(".js"))
+                    && hasCurrentAssetVersion(exchange, target)) {
+                exchange.getResponseHeaders().set("Cache-Control", "public, max-age=31536000, immutable");
+            } else {
+                exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+            }
         } else {
             content = Files.readAllBytes(target);
             exchange.getResponseHeaders().set("Cache-Control", "public, max-age=3600");
@@ -102,6 +114,27 @@ public class StaticFileHandler implements HttpHandler {
         exchange.sendResponseHeaders(200, content.length);
         exchange.getResponseBody().write(content);
         exchange.getResponseBody().close();
+    }
+
+    private boolean looksLikeAssetPath(String path) {
+        int lastSlash = path.lastIndexOf('/');
+        return path.substring(lastSlash + 1).contains(".");
+    }
+
+    private boolean hasCurrentAssetVersion(HttpExchange exchange, Path asset) throws IOException {
+        String query = exchange.getRequestURI().getRawQuery();
+        return query != null && query.equals("v=" + assetVersion(asset));
+    }
+
+    private String assetVersion(Path asset) throws IOException {
+        byte[] content = Files.readString(asset, StandardCharsets.UTF_8)
+                .replace("http://localhost:8080", publicBaseUrl)
+                .getBytes(StandardCharsets.UTF_8);
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required for static asset versioning.", e);
+        }
     }
 
     private String detectContentType(String filename) {
@@ -116,6 +149,7 @@ public class StaticFileHandler implements HttpHandler {
     private void sendText(HttpExchange exchange, int code, String message) throws IOException {
         byte[] bytes = message.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=UTF-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.sendResponseHeaders(code, bytes.length);
         exchange.getResponseBody().write(bytes);
         exchange.getResponseBody().close();

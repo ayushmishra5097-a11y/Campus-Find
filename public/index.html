@@ -90,7 +90,11 @@
   }
   </script>
 
-  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    .hidden, [hidden] { display: none !important; }
+    .tab-panel:not(.active) { display: none !important; }
+  </style>
+  <link rel="stylesheet" href="/styles.css?v=__STYLES_VERSION__" />
 </head>
 <body>
   <!-- Sticky Navbar -->
@@ -155,22 +159,23 @@
           </div>
           <div class="hero-stats-grid">
             <div class="hero-stat">
-              <span class="hero-stat-num" id="landLost">0</span>
+              <span class="hero-stat-num" id="landLost">--</span>
               <span class="hero-stat-lbl">Active Lost</span>
             </div>
             <div class="hero-stat">
-              <span class="hero-stat-num accent-teal" id="landFound">0</span>
+              <span class="hero-stat-num accent-teal" id="landFound">--</span>
               <span class="hero-stat-lbl">Found Items</span>
             </div>
             <div class="hero-stat">
-              <span class="hero-stat-num accent-green" id="landReturned">0</span>
+              <span class="hero-stat-num accent-green" id="landReturned">--</span>
               <span class="hero-stat-lbl">Returned Safely</span>
             </div>
             <div class="hero-stat">
-              <span class="hero-stat-num accent-indigo" id="landStudents">0</span>
+              <span class="hero-stat-num accent-indigo" id="landStudents">--</span>
               <span class="hero-stat-lbl">Verified Students</span>
             </div>
           </div>
+          <p class="stats-status" id="publicStatsStatus" role="status" aria-live="polite">Loading campus activity…</p>
           <div class="hero-card-foot">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0d9488" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
             <span>Only email-verified students with college ID details can post or claim items.</span>
@@ -272,22 +277,23 @@
     <!-- Stats Row -->
     <section class="stats-grid" aria-label="Dashboard statistics">
       <div class="stat-card stat-lost">
-        <span class="stat-value" id="statLost">0</span>
+        <span class="stat-value" id="statLost">--</span>
         <span class="stat-label">Active Lost Reports</span>
       </div>
       <div class="stat-card stat-found">
-        <span class="stat-value" id="statFound">0</span>
+        <span class="stat-value" id="statFound">--</span>
         <span class="stat-label">Active Found Items</span>
       </div>
       <div class="stat-card stat-pending">
-        <span class="stat-value" id="statPending">0</span>
+        <span class="stat-value" id="statPending">--</span>
         <span class="stat-label">Claims Under Review</span>
       </div>
       <div class="stat-card stat-returned">
-        <span class="stat-value" id="statReturned">0</span>
+        <span class="stat-value" id="statReturned">--</span>
         <span class="stat-label">Safely Returned</span>
       </div>
     </section>
+    <p class="stats-status" id="dashboardStatsStatus" role="status" aria-live="polite">Loading your dashboard…</p>
 
     <!-- Dashboard Tabs -->
     <nav class="tabs" role="tablist" aria-label="Portal views">
@@ -657,6 +663,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=__APP_VERSION__"></script>
 </body>
 </html>
