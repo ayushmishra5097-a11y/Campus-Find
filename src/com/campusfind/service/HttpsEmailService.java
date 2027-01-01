@@ -20,13 +20,15 @@ import java.util.Map;
  * Works cleanly on Render free/paid tiers where outbound SMTP ports (25/465/587) are blocked.
  */
 public class HttpsEmailService implements EmailService {
+    private final boolean brevo;
     private final String apiUrl;
     private final String apiKey;
     private final String fromEmail;
     private final HttpClient httpClient;
 
     public HttpsEmailService(AppConfig config) {
-        this.apiUrl = config.getEmailApiUrl();
+        this.brevo = "brevo".equals(config.getEmailProvider());
+        this.apiUrl = brevo ? "https://api.brevo.com/v3/smtp/email" : config.getEmailApiUrl();
         this.apiKey = config.getEmailApiKey();
         this.fromEmail = config.getEmailFrom();
         this.httpClient = HttpClient.newBuilder()
@@ -35,9 +37,14 @@ public class HttpsEmailService implements EmailService {
     }
 
     @Override
-    public void sendOtpEmail(String recipientEmail, String otpCode, int expiresMinutes) {
-        String subject = "Your CampusFind verification code: " + otpCode;
-        String text = "Your CampusFind email verification code is " + otpCode
+    public void sendOtpEmail(String recipientEmail, String otpCode, int expiresMinutes, String purpose) {
+        String action = switch (purpose) {
+            case "reset" -> "password reset";
+            case "login" -> "sign-in";
+            default -> "registration";
+        };
+        String subject = "CampusFind " + action + " code";
+        String text = "Your CampusFind " + action + " code is " + otpCode
                 + ". It expires in " + expiresMinutes + " minutes. "
                 + "If you did not request this, you can safely ignore this email.";
         if (!sendJson(recipientEmail, subject, text)) {
@@ -64,15 +71,20 @@ public class HttpsEmailService implements EmailService {
         }
         try {
             Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("from", fromEmail);
-            payload.put("to", List.of(to));
+            if (brevo) {
+                payload.put("sender", Map.of("name", "CampusFind", "email", fromEmail));
+                payload.put("to", List.of(Map.of("email", to)));
+            } else {
+                payload.put("from", fromEmail);
+                payload.put("to", List.of(to));
+            }
             payload.put("subject", subject);
-            payload.put("text", text);
+            payload.put(brevo ? "textContent" : "text", text);
 
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(apiUrl))
                     .timeout(Duration.ofSeconds(15))
-                    .header("Authorization", "Bearer " + apiKey)
+                    .header(brevo ? "api-key" : "Authorization", brevo ? apiKey : "Bearer " + apiKey)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(SimpleJson.stringify(payload)))
                     .build();

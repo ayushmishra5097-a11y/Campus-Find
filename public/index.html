@@ -149,7 +149,6 @@
             <button class="btn btn-primary btn-lg" id="btnHeroRegister">Create Student Account</button>
             <button class="btn btn-ghost btn-lg" id="btnHeroLogin">Sign In to Portal</button>
           </div>
-          <p class="demo-hint hidden" id="demoHint">Local demo sign-in is available in development.</p>
         </div>
 
         <aside class="hero-card" aria-label="Live Campus Activity Summary">
@@ -420,18 +419,33 @@
       <form id="loginForm" class="modal-body">
         <div class="form-group">
           <label for="loginEmail">College / Personal Email</label>
-          <input type="email" id="loginEmail" class="input" required placeholder="you@college.edu" />
+          <input type="email" autocomplete="username" id="loginEmail" class="input" required placeholder="you@college.edu" />
         </div>
         <div class="form-group">
           <label for="loginPassword">Password</label>
-          <input type="password" id="loginPassword" class="input" required placeholder="Enter your password" />
+          <input type="password" autocomplete="current-password" id="loginPassword" class="input" required placeholder="Enter your password" />
         </div>
         <button type="submit" class="btn btn-primary btn-block" id="btnLoginSubmit">Sign In</button>
-        <div class="quick-demo hidden" id="quickDemo">
-          <span>Quick Demo Login:</span>
-          <button type="button" class="btn btn-ghost btn-sm" id="btnDemoStudent">Student</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="btnDemoAdmin">Admin</button>
+        <button type="button" class="btn btn-ghost btn-block" id="forgotPassword">Forgot password?</button>
+      </form>
+      <form id="emailAccess" class="modal-body hidden">
+        <p id="accessHint" role="status"></p>
+        <div class="form-group" id="recoveryAddress">
+          <label for="recoveryEmail">Registered student email</label>
+          <input class="input" id="recoveryEmail" type="email" autocomplete="email" required />
         </div>
+        <div class="form-group" id="accessCodeGroup">
+          <label for="accessCode">6-digit email code</label>
+          <input id="accessCode" class="input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required />
+        </div>
+        <div class="form-group" id="newPasswordGroup">
+          <label for="newPassword">New password (12–256 characters)</label>
+          <input class="input" type="password" id="newPassword" autocomplete="new-password" required minlength="12" maxlength="256" />
+          <label for="repeatPassword">Confirm new password</label>
+          <input class="input" type="password" id="repeatPassword" autocomplete="new-password" required minlength="12" maxlength="256" />
+        </div>
+        <button id="accessSubmit" class="btn btn-primary btn-block" type="submit"></button>
+        <button id="backToLogin" type="button" class="btn btn-ghost btn-block">Back to sign in</button>
       </form>
 
       <!-- Register Flow (Email OTP -> College ID Details) -->
@@ -457,7 +471,7 @@
             <div class="form-group">
               <label for="regOtp">Enter 6-Digit Verification Code *</label>
               <div class="inline-bar">
-                <input type="text" id="regOtp" class="input" maxlength="6" placeholder="e.g., 482910" />
+                <input type="text" inputmode="numeric" autocomplete="one-time-code" id="regOtp" class="input" maxlength="6" placeholder="6-digit code" />
                 <button type="button" class="btn btn-found btn-sm" id="btnVerifyOtp">Verify Email</button>
               </div>
             </div>

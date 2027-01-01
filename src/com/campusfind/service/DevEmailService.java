@@ -1,14 +1,13 @@
 package com.campusfind.service;
 
 /**
- * Development email implementation that logs emails cleanly to console.
+ * Development adapter. Verification requires configured email delivery.
  * Used only when APP_ENV=dev or no HTTPS email API key is configured.
  */
 public class DevEmailService implements EmailService {
     @Override
-    public void sendOtpEmail(String recipientEmail, String otpCode, int expiresMinutes) {
-        System.out.println("[CampusFind DEV Email] OTP to " + recipientEmail
-                + " -> Code: " + otpCode + " (expires in " + expiresMinutes + " mins)");
+    public void sendOtpEmail(String recipientEmail, String otpCode, int expiresMinutes, String purpose) {
+        throw new IllegalStateException("Configure a live email provider for verification.");
     }
 
     @Override

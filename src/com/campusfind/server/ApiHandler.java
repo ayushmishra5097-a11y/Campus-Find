@@ -107,7 +107,7 @@ public class ApiHandler implements HttpHandler {
             if ("POST".equals(method) && "/api/auth/verify-otp".equals(path)) {
                 Map<String, Object> body = readJsonObject(exchange);
                 sendJson(exchange, 200, authService.verifyEmailOtp(
-                        SimpleJson.str(body, "email"),
+                        SimpleJson.str(body, "challenge"),
                         SimpleJson.str(body, "code")
                 ));
                 return;
@@ -115,7 +115,7 @@ public class ApiHandler implements HttpHandler {
             if ("POST".equals(method) && "/api/auth/register".equals(path)) {
                 Map<String, Object> body = readJsonObject(exchange);
                 Map<String, Object> res = authService.registerStudent(body);
-                setSessionCookie(exchange, String.valueOf(res.get("token")));
+                setSessionCookie(exchange, String.valueOf(res.remove("token")));
                 sendJson(exchange, 201, res);
                 return;
             }
@@ -128,7 +128,23 @@ public class ApiHandler implements HttpHandler {
                         SimpleJson.str(body, "password"),
                         clientIp
                 );
-                setSessionCookie(exchange, String.valueOf(res.get("token")));
+                sendJson(exchange, 200, res);
+                return;
+            }
+            if ("POST".equals(method) && "/api/auth/forgot-password".equals(path)) {
+                sendJson(exchange, 200, authService.forgotPassword(SimpleJson.str(readJsonObject(exchange), "email")));
+                return;
+            }
+            if ("POST".equals(method) && "/api/auth/reset-password".equals(path)) {
+                Map<String,Object> body = readJsonObject(exchange);
+                authService.resetPassword(SimpleJson.str(body,"challenge"), SimpleJson.str(body,"code"), SimpleJson.str(body,"password"));
+                sendJson(exchange, 200, Map.of("message", "Password updated. Sign in with your new password."));
+                return;
+            }
+            if ("POST".equals(method) && "/api/auth/verify-login".equals(path)) {
+                Map<String,Object> body = readJsonObject(exchange);
+                Map<String,Object> res = authService.verifyLogin(SimpleJson.str(body,"challenge"), SimpleJson.str(body,"code"));
+                setSessionCookie(exchange, String.valueOf(res.remove("token")));
                 sendJson(exchange, 200, res);
                 return;
             }
@@ -459,12 +475,6 @@ public class ApiHandler implements HttpHandler {
         meta.put("statuses", statuses);
         meta.put("env", config.getEnv());
         meta.put("demoMode", config.shouldSeedDemoData());
-        if (config.shouldSeedDemoData()) {
-            meta.put("demoAccounts", Map.of(
-                    "student", Map.of("email", "student@campus.edu", "password", "student123"),
-                    "admin", Map.of("email", "admin@campus.edu", "password", "admin123")
-            ));
-        }
         return meta;
     }
 

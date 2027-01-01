@@ -50,9 +50,13 @@ function bindEvents() {
     btn.addEventListener("click", () => setAuthMode(btn.dataset.authMode));
   });
 
-  // Demo quick login is supplied by the development-only metadata response.
-  document.getElementById("btnDemoStudent").addEventListener("click", () => performDemoLogin("student"));
-  document.getElementById("btnDemoAdmin").addEventListener("click", () => performDemoLogin("admin"));
+  document.getElementById("forgotPassword").addEventListener("click", () => {
+    showEmailAccess("forgot");
+    document.getElementById("recoveryEmail").value = document.getElementById("loginEmail").value;
+    document.getElementById("loginPassword").value = "";
+  });
+  document.getElementById("backToLogin").addEventListener("click", () => setAuthMode("login"));
+  document.getElementById("emailAccess").addEventListener("submit", submitEmailAccess);
   document.addEventListener("click", (event) => {
     const button = event.target.closest?.("[data-action]");
     if (!button) return;
@@ -206,7 +210,16 @@ function openAuthModal(mode) {
   openModal("authModal");
 }
 
+let challengeId = "", accessStage = "", signupChallenge = "", registrationProof = "";
+let authView = 0;
+
 function setAuthMode(mode) {
+  authView++;
+  challengeId = accessStage = "";
+  document.getElementById("emailAccess").reset();
+  document.getElementById("emailAccess").classList.add("hidden");
+  document.getElementById("loginPassword").value = "";
+  resetRegisterUi();
   document.querySelectorAll(".auth-tab").forEach(b => b.classList.toggle("active", b.dataset.authMode === mode));
   document.getElementById("loginForm").classList.toggle("hidden", mode !== "login");
   document.getElementById("registerFlow").classList.toggle("hidden", mode !== "register");
@@ -215,15 +228,75 @@ function setAuthMode(mode) {
     : "Create Verified Student Account";
 }
 
+function showEmailAccess(stage, id = "") {
+  authView++;
+  challengeId = id;
+  accessStage = stage;
+  const forgot = stage === "forgot", reset = stage === "reset";
+  const form = document.getElementById("emailAccess");
+  form.reset();
+  document.getElementById("loginForm").classList.add("hidden");
+  form.classList.remove("hidden");
+  for (const [group, visible] of [["recoveryAddress", forgot], ["accessCodeGroup", !forgot], ["newPasswordGroup", reset]]) {
+    const el = document.getElementById(group);
+    el.hidden = !visible;
+    el.querySelectorAll("input").forEach(input => input.disabled = !visible);
+  }
+  document.getElementById("authModalTitle").textContent = forgot ? "Forgot password?" : reset ? "Reset password" : "Verify sign-in";
+  document.getElementById("accessHint").textContent = forgot ? "Enter your student account email to request a reset code."
+    : (reset ? "If eligible, check your registered inbox for a reset code." : "Check your inbox for your sign-in code.")
+      + " Codes expire in 10 minutes. To request another, go back after one minute.";
+  document.getElementById("accessSubmit").textContent = forgot ? "Send reset code" : reset ? "Save new password" : "Verify and sign in";
+  document.getElementById(forgot ? "recoveryEmail" : "accessCode").focus();
+}
+
+async function authPost(route, data) {
+  return apiFetch("/api/auth/" + route, {method:"POST", body:JSON.stringify(data)});
+}
+
 async function performLogin(email, password) {
   const btn = document.getElementById("btnLoginSubmit");
+  const view = authView;
   btn.disabled = true;
   try {
-    const res = await apiFetch("/api/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password })
-    });
+    const res = await authPost("login", {email, password});
+    if (view !== authView) return;
+    document.getElementById("loginPassword").value = "";
+    showEmailAccess("login", res.challenge);
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function submitEmailAccess(event) {
+  event.preventDefault();
+  const btn = document.getElementById("accessSubmit");
+  const view = authView;
+  btn.disabled = true;
+  try {
+    if (accessStage === "forgot") {
+      const email = document.getElementById("recoveryEmail").value.trim();
+      const res = await authPost("forgot-password", {email});
+      if (view !== authView) return;
+      document.getElementById("loginEmail").value = email;
+      showEmailAccess("reset", res.challenge);
+      return;
+    }
+    const data = {challenge:challengeId, code:document.getElementById("accessCode").value.trim()};
+    if (accessStage === "reset") {
+      data.password = document.getElementById("newPassword").value;
+      if (data.password !== document.getElementById("repeatPassword").value)
+        throw new Error("Passwords do not match.");
+      const res = await authPost("reset-password", data);
+      setAuthMode("login");
+      showToast(res.message, "success");
+      return;
+    }
+    const res = await authPost("verify-login", data);
     currentUser = res.user;
+    setAuthMode("login");
     closeModal("authModal");
     renderAuthState();
     showToast(res.message, "success");
@@ -234,15 +307,6 @@ async function performLogin(email, password) {
   } finally {
     btn.disabled = false;
   }
-}
-
-function performDemoLogin(role) {
-  const credentials = meta.demoAccounts?.[role];
-  if (!credentials) {
-    showToast("Demo accounts are available only in local development.", "error");
-    return;
-  }
-  performLogin(credentials.email, credentials.password);
 }
 
 async function sendOtp() {
@@ -256,7 +320,9 @@ async function sendOtp() {
       body: JSON.stringify({ email })
     });
     const banner = document.getElementById("otpBanner");
-    banner.innerHTML = `Email verification code sent to <b>${escapeHtml(res.email)}</b>.<br/>Demo OTP (valid ${res.expiresInMinutes} mins): <strong>${escapeHtml(res.demoOtp)}</strong>`;
+    signupChallenge = res.challenge;
+    banner.textContent = "Check " + email + " for a code valid for 10 minutes. Wait a minute before resending.";
+    document.getElementById("regOtp").value = "";
     banner.classList.remove("hidden");
     document.getElementById("otpInputWrap").classList.remove("hidden");
     showToast("Verification code sent!", "success");
@@ -273,8 +339,9 @@ async function verifyOtp() {
   try {
     const res = await apiFetch("/api/auth/verify-otp", {
       method: "POST",
-      body: JSON.stringify({ email, code })
+      body: JSON.stringify({ challenge: signupChallenge, code })
     });
+    registrationProof = res.proof;
     verifiedRegEmail = res.email;
     document.getElementById("regStep1").classList.add("hidden");
     document.getElementById("registerForm").classList.remove("hidden");
@@ -295,6 +362,7 @@ async function completeRegistration(e) {
   try {
     const payload = {
       email: verifiedRegEmail,
+      proof: registrationProof,
       password: document.getElementById("regPassword").value,
       fullName: document.getElementById("regFullName").value.trim(),
       rollNo: document.getElementById("regRollNo").value.trim(),
@@ -323,6 +391,7 @@ async function completeRegistration(e) {
 }
 
 function resetRegisterUi() {
+  signupChallenge = registrationProof = "";
   verifiedRegEmail = "";
   regIdCardDataUrl = "";
   document.getElementById("registerForm").reset();
@@ -360,10 +429,6 @@ function clearLegacyToken() {
 // ---------- Data Loading ----------
 async function loadMeta() {
   meta = await apiFetch("/api/meta");
-  if (meta.demoAccounts) {
-    document.getElementById("demoHint").classList.remove("hidden");
-    document.getElementById("quickDemo").classList.remove("hidden");
-  }
   populateSelect("filterCategory", meta.categories, true, "All Categories");
   populateSelect("filterLocation", meta.locations, true, "All Locations");
   populateSelect("reportCategory", meta.categories, false);
