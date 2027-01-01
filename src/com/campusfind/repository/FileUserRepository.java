@@ -133,6 +133,7 @@ public class FileUserRepository implements Repository<User> {
         u.setPhone(SimpleJson.str(map, "phone"));
         u.setIdCardProofPath(SimpleJson.str(map, "idCardProofPath"));
         u.setRole(SimpleJson.str(map, "role").isEmpty() ? User.ROLE_STUDENT : SimpleJson.str(map, "role"));
+        u.setGoogleSubject(SimpleJson.str(map, "googleSubject"));
         u.setPasswordHash(SimpleJson.str(map, "passwordHash"));
         u.setPasswordSalt(SimpleJson.str(map, "passwordSalt"));
         u.setCreatedAt(SimpleJson.str(map, "createdAt"));
@@ -150,6 +151,18 @@ public class FileUserRepository implements Repository<User> {
         persistAccountChange(target, Map.of("passwordSalt", salt, "passwordHash", hash));
         target.setPasswordSalt(salt);
         target.setPasswordHash(hash);
+    }
+
+    public synchronized Optional<User> findByGoogleSubject(String subject) {
+        if (subject == null || subject.isBlank()) return Optional.empty();
+        return byId.values().stream().filter(u -> subject.equals(u.getGoogleSubject())).findFirst();
+    }
+
+    public synchronized void linkGoogle(User target, String subject) {
+        if (subject.isBlank() || !target.getGoogleSubject().isEmpty() || findByGoogleSubject(subject).isPresent())
+            throw new IllegalStateException("Google identity already linked.");
+        persistAccountChange(target, Map.of("googleSubject", subject));
+        target.setGoogleSubject(subject);
     }
 
     private void persistAccountChange(User target, Map<String,String> changes) {
