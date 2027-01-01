@@ -44,7 +44,10 @@ public class AuthFlowTest {
     public static void main(String[] args) throws Exception {
         var config = AppConfig.load();
         Path dir = config.getDataDir();
-        if (config.isProd() || Files.exists(dir) || System.getenv("DATABASE_URL")!=null)
+        boolean isolatedProd = config.isProd() && Boolean.getBoolean("test.roles")
+                && config.getAdminEmail().equals("owner@example.org")
+                && dir.equals(Path.of("data").toAbsolutePath());
+        if ((config.isProd() && !isolatedProd) || Files.exists(dir) || System.getenv("DATABASE_URL")!=null)
             throw new IllegalStateException("Run in an empty temporary directory without DATABASE_URL.");
         Files.createDirectories(dir);
         var users = new FileUserRepository(dir.resolve("users.json"));
@@ -107,8 +110,69 @@ public class AuthFlowTest {
             var restored = new FileUserRepository(dir.resolve("users.json"));
             var saved = restored.findByEmail(" STUDENT@EXAMPLE.ORG ").orElseThrow();
             check(saved.isEmailVerified() && com.campusfind.util.SecurityUtil.verify("New password 2",saved.getPasswordSalt(),saved.getPasswordHash()));
+            if (config.shouldSeedDemoData() || isolatedProd) testAdminAccess(config,auth,users,dir);
             System.out.println("PASS: "+checks+" auth checks");
         } finally { server.stop(0); }
+    }
+    private static Map<String,Object> adminRequest(String token, String path, Map<String,Object> body, int status) throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create(url.replace("/api/auth/", "/api/admin/")+path))
+                .header("Cookie","cf_session="+token);
+        if (body!=null) builder.header("Content-Type","application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(SimpleJson.stringify(body)));
+        var response = client.send(builder.build(),HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode()!=status) throw new AssertionError(path+" expected "+status+" got "+response.statusCode());
+        check(!response.body().contains("passwordHash") && !response.body().contains("passwordSalt"));
+        return SimpleJson.parseObject(response.body());
+    }
+
+    private static String signIn(AuthService auth, String email, String password) {
+        var challenge = auth.login(email,password,"local");
+        return (String)auth.verifyLogin((String)challenge.get("challenge"),mail.code).get("token");
+    }
+
+    private static void testAdminAccess(AppConfig config, AuthService auth, FileUserRepository users, Path dir) throws Exception {
+        String ownerEmail = config.isProd() ? config.getAdminEmail() : "admin@campus.edu";
+        String owner = signIn(auth,ownerEmail,config.isProd() ? config.getAdminPassword() : "admin123");
+        String ownerId = users.findByEmail(ownerEmail).orElseThrow().getId();
+        String email = "helper@example.org", pass = "Helper password 1";
+        var start = auth.sendEmailOtp(email);
+        var proof = auth.verifyEmailOtp((String)start.get("challenge"), mail.code);
+        var result = auth.registerStudent(Map.of("proof",proof.get("proof"),"password",pass,"rollNo","QA902",
+                "collegeName","QA","phone","0000000002","fullName","Helper","department","CS","semester","3"));
+        String student = (String)result.get("token");
+        var account = users.findByEmail(email).orElseThrow();
+        String id = account.getId();
+        var status = account.getIdentityStatus();
+        Map<String,Object> grant = Map.of("userId",id,"action","grant");
+        Map<String,Object> revoke = Map.of("userId",id,"action","revoke");
+        check(Boolean.TRUE.equals(adminRequest(owner,"students",null,200).get("canManageAdmins")));
+        adminRequest("","access",grant,401);
+        adminRequest(student,"access",grant,403);
+        adminRequest(owner,"access",Map.of("userId",ownerId,"action","revoke"),403);
+        adminRequest(owner,"access",Map.of("userId",id,"action","SUPER_ADMIN"),400);
+        adminRequest(owner,"access",Map.of("userId","missing","action","grant"),404);
+        check(!account.isAdmin());
+        adminRequest(owner,"access",grant,200);
+        check(account.isAdmin() && auth.getUserFromToken(student).isEmpty());
+        adminRequest(owner,"access",grant,409);
+        check(new FileUserRepository(dir.resolve("users.json")).findById(id).orElseThrow().isAdmin());
+        String helper = signIn(auth,email,pass);
+        check(Boolean.FALSE.equals(adminRequest(helper,"students",null,200).get("canManageAdmins")));
+        adminRequest(helper,"access",revoke,403);
+        adminRequest(helper,"access",Map.of("userId",ownerId,"action","revoke"),403);
+        adminRequest(helper,"access",Map.of("userId",users.findByEmail("student@example.org").orElseThrow().getId(),"action","grant"),403);
+        adminRequest(helper,"students/"+ownerId+"/reject",Map.of(),403);
+        check(auth.requireAdmin(owner).getId().equals(ownerId));
+        adminRequest(owner,"access",revoke,200);
+        adminRequest(helper,"students",null,401);
+        var restored = new FileUserRepository(dir.resolve("users.json"));
+        var saved = restored.findById(id).orElseThrow();
+        check(!saved.isAdmin() && saved.getIdentityStatus()==status);
+        var restart = new AuthService(config,restored,null,mail,new NotificationService(
+                new FileNotificationRepository(dir.resolve("notifications.json"))));
+        check(restart.getUserFromToken(helper).isEmpty() && restart.getUserFromToken(student).isEmpty());
+        check(Boolean.TRUE.equals(restart.managementView(owner).get("canManageAdmins")));
+        check(!restart.requireUser(signIn(restart,email,pass)).isAdmin());
     }
     private static String authSession(Path dir) throws Exception {
         var row = (Map<?,?>)SimpleJson.parseArray(Files.readString(dir.resolve("sessions.json"))).get(0);

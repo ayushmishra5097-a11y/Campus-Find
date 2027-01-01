@@ -391,10 +391,13 @@ public class ApiHandler implements HttpHandler {
                     return;
                 }
                 if ("GET".equals(method) && "/api/admin/students".equals(path)) {
-                    List<Map<String, Object>> list = authService.listAllStudents().stream()
-                            .map(User::toPublicMap)
-                            .toList();
-                    sendJson(exchange, 200, Map.of("students", list));
+                    sendJson(exchange, 200, authService.managementView(token));
+                    return;
+                }
+                if ("POST".equals(method) && "/api/admin/access".equals(path)) {
+                    Map<String,Object> body = readJsonObject(exchange);
+                    authService.changeAdminAccess(token, SimpleJson.str(body,"userId"), SimpleJson.str(body,"action"));
+                    sendJson(exchange, 200, Map.of("message", "Access updated. The user must sign in again."));
                     return;
                 }
                 if ("POST".equals(method) && path.startsWith("/api/admin/students/")) {

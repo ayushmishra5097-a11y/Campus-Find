@@ -699,38 +699,90 @@ async function loadMyActivity() {
   renderClaimList("myClaimsList", data.myClaims, false);
 }
 
+let adminRequest = 0;
 async function loadAdminClaims() {
-  const [claimsResult, studentsResult, abuseResult] = await Promise.all([
-    apiFetch("/api/admin/claims"),
-    apiFetch("/api/admin/students"),
-    apiFetch("/api/admin/abuse-reports")
-  ]);
-  renderClaimList("adminClaimsList", claimsResult.claims, true);
-  renderAdminStudents(studentsResult.students);
-  renderAdminAbuse(abuseResult.reports);
+  const actor = currentUser;
+  const request = ++adminRequest;
+  try {
+    const [claimsResult, studentsResult, abuseResult] = await Promise.all([
+      apiFetch("/api/admin/claims"),
+      apiFetch("/api/admin/students"),
+      apiFetch("/api/admin/abuse-reports")
+    ]);
+    if (actor !== currentUser || request !== adminRequest) return;
+    renderClaimList("adminClaimsList", claimsResult.claims, true);
+    renderAdminStudents(studentsResult.students, studentsResult.canManageAdmins === true);
+    renderAdminAbuse(abuseResult.reports);
+  } catch (error) {
+    if (request === adminRequest) showToast(error.message, "error");
+  }
 }
 
-function renderAdminStudents(students) {
+function renderAdminStudents(accounts, owner, query = "") {
   const el = document.getElementById("adminStudentsList");
-  if (!students || students.length === 0) {
-    el.innerHTML = `<p style="color:#64748b;font-size:0.88rem;">No students registered.</p>`;
-    return;
+  el.innerHTML = `
+    ${owner ? '<p><strong>Super Admin</strong> · Only you can grant or remove admin access.</p>' : ""}
+    <input type="search" id="accountSearch" class="input" aria-label="Find by name, email or roll number" placeholder="Search name, email or roll number" />
+    <div class="stack-list" id="accountResults"></div>`;
+  const search = el.querySelector("#accountSearch");
+  const results = el.querySelector("#accountResults");
+  search.value = query;
+  const sorted = [...accounts].sort((a,b) => Number(b.role === "ADMIN") - Number(a.role === "ADMIN"));
+  function draw() {
+    const term = search.value.trim().toLowerCase();
+    const matches = sorted.filter(s => [s.fullName,s.email,s.rollNo].some(v => v && v.toLowerCase().includes(term)));
+    results.innerHTML = matches.map(s => {
+      const admin = s.role === "ADMIN";
+      return `
+        <div class="claim-box" style="overflow-wrap:anywhere">
+          <div class="claim-box-head">
+            <div><strong>${escapeHtml(s.fullName)}</strong><br/><small>${escapeHtml(s.email)}${s.rollNo ? " · " + escapeHtml(s.rollNo) : ""}</small></div>
+            <span class="badge badge-pending">${admin ? "Admin" : escapeHtml(s.identityStatusLabel)}</span>
+          </div>
+          ${!admin && s.identityStatus !== "VERIFIED" ? `
+            <div class="claim-actions">
+              <input type="text" class="input" style="max-width:220px;" id="identity-note-${escapeAttr(s.id)}" placeholder="Review note..." />
+              <button class="btn btn-found btn-sm" data-action="review-student" data-id="${escapeAttr(s.id)}" data-approve="true">Approve</button>
+              <button class="btn btn-danger btn-sm" data-action="review-student" data-id="${escapeAttr(s.id)}" data-approve="false">Reject</button>
+            </div>` : ""}
+          ${owner && (admin || s.emailVerified) ? `
+            <button type="button" class="btn ${admin ? "btn-danger" : "btn-primary"} btn-sm" data-access-id="${escapeAttr(s.id)}">
+              ${admin ? "Remove Admin" : "Make Admin"}
+            </button>` : ""}
+        </div>`;
+    }).join("") || "<p>No matching accounts.</p>";
   }
-  el.innerHTML = students.map(s => `
-    <div class="claim-box">
-      <div class="claim-box-head">
-        <div><strong>${escapeHtml(s.fullName)}</strong><br/><small>${escapeHtml(s.email)} · ${escapeHtml(s.rollNo)}</small></div>
-        <span class="badge badge-pending">${escapeHtml(s.identityStatusLabel)}</span>
-      </div>
-      ${s.identityStatus !== "VERIFIED" ? `
-        <div class="claim-actions">
-          <input type="text" class="input" style="max-width:220px;" id="identity-note-${escapeAttr(s.id)}" placeholder="Review note..." />
-          <button class="btn btn-found btn-sm" data-action="review-student" data-id="${escapeAttr(s.id)}" data-approve="true">Approve</button>
-          <button class="btn btn-danger btn-sm" data-action="review-student" data-id="${escapeAttr(s.id)}" data-approve="false">Reject</button>
-        </div>
-      ` : ""}
-    </div>
-  `).join("");
+  search.addEventListener("input", draw);
+  draw();
+  if (!owner) return;
+  const actor = currentUser;
+  let busy = false;
+  results.addEventListener("click", async event => {
+    const button = event.target.closest("[data-access-id]");
+    if (!button || busy || actor !== currentUser) return;
+    const account = accounts.find(a => a.id === button.dataset.accessId);
+    if (!account) return;
+    const grant = account.role !== "ADMIN";
+    const question = grant
+      ? "Give " + account.email + " admin access to student details, ownership proofs, claims and reports?"
+      : "Remove admin access from " + account.email + "? Their student account will remain.";
+    if (!window.confirm(question + " They will be signed out.")) return;
+    busy = button.disabled = true;
+    try {
+      const result = await apiFetch("/api/admin/access", {
+        method: "POST", body: JSON.stringify({userId:account.id, action:grant ? "grant" : "revoke"})
+      });
+      if (actor !== currentUser) return;
+      showToast(result.message, "success");
+      const fresh = await apiFetch("/api/admin/students");
+      if (actor === currentUser && el.contains(results))
+        renderAdminStudents(fresh.students, fresh.canManageAdmins === true, search.value);
+    } catch (error) {
+      showToast(error.message, "error");
+    } finally {
+      busy = button.disabled = false;
+    }
+  });
 }
 
 function renderAdminAbuse(reports) {

@@ -139,6 +139,29 @@ public class FileUserRepository implements Repository<User> {
         return u;
     }
 
+    /** Publish the new role only once the authoritative store has accepted the change. */
+    public synchronized void saveAdminAccess(User target, boolean grant) {
+        if (byId.get(target.getId()) != target) throw new IllegalStateException("Account changed.");
+        String role = grant ? User.ROLE_ADMIN : User.ROLE_STUDENT;
+        List<Map<String,Object>> rows = new ArrayList<>();
+        for (User user : findAll()) {
+            Map<String,Object> row = user.toStorageMap();
+            if (user == target) row.put("role", role);
+            rows.add(row);
+        }
+        String db = System.getenv("DATABASE_URL");
+        if (db == null || db.isBlank()) {
+            JsonFileStore.writeListAtomic(storageFile, rows);
+        } else {
+            try {
+                com.campusfind.util.PostgresJsonStore.write(db, "users", SimpleJson.stringify(rows));
+            } catch (Exception ex) {
+                throw new IllegalStateException("Cannot persist admin access.", ex);
+            }
+        }
+        target.setRole(role);
+    }
+
     private void persistToDisk() {
         List<Map<String, Object>> serialized = new ArrayList<>();
         for (User user : findAll()) {
