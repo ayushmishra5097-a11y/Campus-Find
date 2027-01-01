@@ -16,9 +16,9 @@ import java.util.Map;
 public class AuthFlowTest {
     static class FakeMail implements EmailService {
         volatile String code;
-        int sends;
+        int sends, guidance;
         public boolean isLiveEmailEnabled() { return true; }
-        public void sendNotificationEmail(String a, String b, String c) {}
+        public void sendNotificationEmail(String a, String b, String c) { guidance++; }
         public void sendOtpEmail(String email, String value, int ttl, String purpose) {
             code = value;
             sends++;
@@ -67,13 +67,21 @@ public class AuthFlowTest {
             var account = users.findByEmail(email).orElseThrow();
             String oldSession = authSession(dir);
             var login = post("login",Map.of("email",email,"password",pass),200,false);
+            post("resend-login",Map.of("challenge",login.get("challenge")),429,false);
+            post("resend-login",Map.of("challenge",signup.get("challenge")),400,false);
             var valid = Map.<String,Object>of("challenge",login.get("challenge"),"code",mail.code);
             post("verify-login",Map.of("challenge",login.get("challenge"),"code","wrong"),400,false);
             post("verify-login",valid,200,true);
             post("verify-login",valid,400,false);
-            post("forgot-password",Map.of("email","unknown@example.org"),200,false);
+            post("resend-login",valid,400,false);
+            var empty = post("forgot-password",Map.of("email","unknown@example.org"),200,false);
+            check(mail.guidance == 1 && users.findByEmail("unknown@example.org").isEmpty());
+            post("reset-password",Map.of("challenge",empty.get("challenge"),"code",mail.code,"password","Should never work"),400,false);
             check(mail.sends==2);
             var reset = post("forgot-password",Map.of("email",email),200,false);
+            check(reset.keySet().equals(empty.keySet()) && mail.sends == 3);
+            post("resend-login",reset,400,false);
+            post("forgot-password",Map.of("email",email),429,false);
             var change = Map.<String,Object>of("challenge",reset.get("challenge"),"code",mail.code,"password","New password 2");
             post("verify-login",change,400,false);
             post("reset-password",change,200,false);
@@ -83,6 +91,22 @@ public class AuthFlowTest {
             check(com.campusfind.util.SecurityUtil.verify("New password 2",account.getPasswordSalt(),account.getPasswordHash()));
             var fresh = post("login",Map.of("email",email,"password","New password 2"),200,false);
             post("verify-login",Map.of("challenge",fresh.get("challenge"),"code",mail.code),200,true);
+            if (Boolean.getBoolean("test.resend")) {
+                String second = "another@example.org";
+                var pending = post("send-otp",Map.of("email",second),200,false);
+                var verified = post("verify-otp",Map.of("challenge",pending.get("challenge"),"code",mail.code),200,false);
+                post("register",Map.of("proof",verified.get("proof"),"password",pass,"rollNo","QA901",
+                    "collegeName","QA","phone","0000000001","fullName","Tester 2","department","CS","semester","3"),201,true);
+                var initial = post("login",Map.of("email",second,"password",pass),200,false);
+                String initialCode = mail.code;
+                Thread.sleep(30100);
+                var resent = post("resend-login",Map.of("challenge",initial.get("challenge")),200,false);
+                post("verify-login",Map.of("challenge",initial.get("challenge"),"code",initialCode),400,false);
+                post("verify-login",Map.of("challenge",resent.get("challenge"),"code",mail.code),200,true);
+            }
+            var restored = new FileUserRepository(dir.resolve("users.json"));
+            var saved = restored.findByEmail(" STUDENT@EXAMPLE.ORG ").orElseThrow();
+            check(saved.isEmailVerified() && com.campusfind.util.SecurityUtil.verify("New password 2",saved.getPasswordSalt(),saved.getPasswordHash()));
             System.out.println("PASS: "+checks+" auth checks");
         } finally { server.stop(0); }
     }
