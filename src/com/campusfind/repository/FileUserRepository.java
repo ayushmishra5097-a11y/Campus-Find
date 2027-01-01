@@ -141,12 +141,23 @@ public class FileUserRepository implements Repository<User> {
 
     /** Publish the new role only once the authoritative store has accepted the change. */
     public synchronized void saveAdminAccess(User target, boolean grant) {
-        if (byId.get(target.getId()) != target) throw new IllegalStateException("Account changed.");
         String role = grant ? User.ROLE_ADMIN : User.ROLE_STUDENT;
+        persistAccountChange(target, Map.of("role", role));
+        target.setRole(role);
+    }
+
+    public synchronized void savePassword(User target, String salt, String hash) {
+        persistAccountChange(target, Map.of("passwordSalt", salt, "passwordHash", hash));
+        target.setPasswordSalt(salt);
+        target.setPasswordHash(hash);
+    }
+
+    private void persistAccountChange(User target, Map<String,String> changes) {
+        if (byId.get(target.getId()) != target) throw new IllegalStateException("Account changed.");
         List<Map<String,Object>> rows = new ArrayList<>();
         for (User user : findAll()) {
             Map<String,Object> row = user.toStorageMap();
-            if (user == target) row.put("role", role);
+            if (user == target) row.putAll(changes);
             rows.add(row);
         }
         String db = System.getenv("DATABASE_URL");
@@ -156,10 +167,9 @@ public class FileUserRepository implements Repository<User> {
             try {
                 com.campusfind.util.PostgresJsonStore.write(db, "users", SimpleJson.stringify(rows));
             } catch (Exception ex) {
-                throw new IllegalStateException("Cannot persist admin access.", ex);
+                throw new IllegalStateException("Cannot persist account change.", ex);
             }
         }
-        target.setRole(role);
     }
 
     private void persistToDisk() {

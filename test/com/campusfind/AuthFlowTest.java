@@ -15,11 +15,15 @@ import java.util.Map;
 /** Run from a temporary working directory without production environment variables. */
 public class AuthFlowTest {
     static class FakeMail implements EmailService {
-        volatile String code;
+        volatile String code, recipient, purpose;
+        volatile int ttl;
         int sends, guidance;
         public boolean isLiveEmailEnabled() { return true; }
         public void sendNotificationEmail(String a, String b, String c) { guidance++; }
         public void sendOtpEmail(String email, String value, int ttl, String purpose) {
+            recipient = email;
+            this.purpose = purpose;
+            this.ttl = ttl;
             code = value;
             sends++;
         }
@@ -173,6 +177,50 @@ public class AuthFlowTest {
         check(restart.getUserFromToken(helper).isEmpty() && restart.getUserFromToken(student).isEmpty());
         check(Boolean.TRUE.equals(restart.managementView(owner).get("canManageAdmins")));
         check(!restart.requireUser(signIn(restart,email,pass)).isAdmin());
+
+        // Use the real reset endpoints with a captured test mailbox and a fresh password.
+        int count = mail.sends;
+        var challenge = post("forgot-password", Map.of("email", " " + ownerEmail.toUpperCase(java.util.Locale.ROOT) + " "), 200, false);
+        String code = mail.code;
+        check(ownerEmail.equals(mail.recipient) && "reset".equals(mail.purpose) && mail.sends == count+1);
+        check(code.matches("[0-9]{6}") && mail.ttl == 10 && !challenge.containsKey("code"));
+        post("forgot-password", Map.of("email",ownerEmail),429,false);
+        String fresh = com.campusfind.util.SecurityUtil.generateSessionToken();
+        var reset = Map.<String,Object>of("challenge",challenge.get("challenge"),"code",code,
+                "email",email,"password",fresh);
+        post("verify-login", reset, 400, false);
+        post("reset-password", Map.of("challenge",challenge.get("challenge"),"code",code,"password","short"),400,false);
+        post("reset-password", Map.of("challenge",challenge.get("challenge"),"code","incorrect","password",fresh),400,false);
+        check(auth.requireAdmin(owner).getId().equals(ownerId));
+        post("reset-password",reset,200,false);
+        post("reset-password",reset,400,false);
+        adminRequest(owner,"students",null,401);
+        String oldPassword = config.isProd() ? config.getAdminPassword() : "admin123";
+        post("login",Map.of("email",ownerEmail,"password",oldPassword),403,false);
+        String newToken = signIn(auth,ownerEmail,fresh);
+        check(Boolean.TRUE.equals(adminRequest(newToken,"students",null,200).get("canManageAdmins")));
+        var disk = new FileUserRepository(dir.resolve("users.json"));
+        var restarted = new AuthService(config,disk,null,mail,new NotificationService(
+                new FileNotificationRepository(dir.resolve("notifications.json"))));
+        check(restarted.getUserFromToken(owner).isEmpty());
+        check(restarted.requireAdmin(newToken).getId().equals(ownerId));
+        try {
+            restarted.login(ownerEmail,oldPassword,"local");
+            throw new AssertionError("Old owner password accepted after restart");
+        } catch (com.campusfind.exception.UnauthorizedException expected) { check(true); }
+        String afterRestart = signIn(restarted,ownerEmail,fresh);
+        check(Boolean.TRUE.equals(restarted.managementView(afterRestart).get("canManageAdmins")));
+        check(!restarted.requireUser(signIn(restarted,email,pass)).isAdmin());
+        var retry = restarted.forgotPassword(ownerEmail);
+        String validCode = mail.code;
+        for (int i=0;i<6;i++) {
+            try {
+                restarted.resetPassword((String)retry.get("challenge"),i==5 ? validCode : "incorrect", fresh);
+                throw new AssertionError("Reset accepted after invalid attempts");
+            } catch (com.campusfind.exception.ValidationException expected) { check(true); }
+        }
+        check(restarted.requireAdmin(afterRestart).getId().equals(ownerId));
+
     }
     private static String authSession(Path dir) throws Exception {
         var row = (Map<?,?>)SimpleJson.parseArray(Files.readString(dir.resolve("sessions.json"))).get(0);
