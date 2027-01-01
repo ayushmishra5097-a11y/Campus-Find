@@ -56,10 +56,13 @@ public class StaticFileHandler implements HttpHandler {
         exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
         exchange.getResponseHeaders().set("X-Frame-Options", "DENY");
         exchange.getResponseHeaders().set("Referrer-Policy", "strict-origin-when-cross-origin");
+        exchange.getResponseHeaders().set("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
         exchange.getResponseHeaders().set("Content-Security-Policy",
                 "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; " +
-                "form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-                "img-src 'self' data: https://res.cloudinary.com; connect-src 'self'");
+                "form-action 'self'; script-src 'self' https://accounts.google.com/gsi/client; " +
+                "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; " +
+                "frame-src https://accounts.google.com/gsi/; " +
+                "img-src 'self' data: https://res.cloudinary.com; connect-src 'self' https://accounts.google.com/gsi/");
         exchange.getResponseHeaders().set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
         if (publicBaseUrl.regionMatches(true, 0, "https://", 0, "https://".length())) {
             exchange.getResponseHeaders().set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
