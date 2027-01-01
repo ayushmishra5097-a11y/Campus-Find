@@ -131,6 +131,10 @@ public class ApiHandler implements HttpHandler {
                 sendJson(exchange, 200, res);
                 return;
             }
+            if ("POST".equals(method) && "/api/auth/resend-login".equals(path)) {
+                sendJson(exchange, 200, authService.resendLogin(SimpleJson.str(readJsonObject(exchange), "challenge")));
+                return;
+            }
             if ("POST".equals(method) && "/api/auth/forgot-password".equals(path)) {
                 sendJson(exchange, 200, authService.forgotPassword(SimpleJson.str(readJsonObject(exchange), "email")));
                 return;

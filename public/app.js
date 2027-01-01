@@ -25,12 +25,12 @@ let profileIdCardDataUrl = "";
 
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
-  const initialization = await Promise.allSettled([loadMeta(), loadPublicStats()]);
+  const initialization = await Promise.allSettled([loadMeta(), loadPublicStats(), restoreSession()]);
   if (initialization[0].status === "rejected") {
     console.error("CampusFind options could not be loaded.", initialization[0].reason);
     showToast("Some campus options could not be loaded. Please reload.", "error");
   }
-  await restoreSession();
+
 });
 
 function bindEvents() {
@@ -131,7 +131,13 @@ function bindEvents() {
   // Filters
   ["searchInput", "filterType", "filterStatus", "filterCategory", "filterLocation"].forEach(id => {
     const el = document.getElementById(id);
-    el.addEventListener(id === "searchInput" ? "input" : "change", loadItems);
+    if (id === "searchInput") {
+      let searchTimer;
+      el.addEventListener("input", () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => { if (currentUser) loadItems(); }, 250);
+      });
+    } else el.addEventListener("change", loadItems);
   });
   document.getElementById("btnClearFilters").addEventListener("click", () => {
     document.getElementById("searchInput").value = "";
@@ -149,7 +155,7 @@ async function apiFetch(url, options = {}) {
   const res = await fetch(url, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 && currentUser) {
+    if (res.status === 401 && currentUser && url !== "/api/auth/me") {
       clearSession();
       renderAuthState();
     }
@@ -166,6 +172,7 @@ async function restoreSession() {
   try {
     ({ user } = await apiFetch("/api/auth/me"));
   } catch (error) {
+    if (currentUser) return;
     clearSession();
     renderAuthState();
     if (error.status !== 401) {
@@ -175,6 +182,7 @@ async function restoreSession() {
     return;
   }
 
+  if (currentUser) return;
   currentUser = user;
   renderAuthState();
   await refreshDashboard();
@@ -212,6 +220,49 @@ function openAuthModal(mode) {
 
 let challengeId = "", accessStage = "", signupChallenge = "", registrationProof = "";
 let authView = 0;
+let accessEmail = "";
+const resendTimers = new WeakMap();
+
+function countdown(button, seconds, label) {
+  clearInterval(resendTimers.get(button));
+  const end = Date.now() + seconds * 1000;
+  const tick = () => {
+    const remaining = Math.ceil((end - Date.now()) / 1000);
+    button.disabled = remaining > 0;
+    button.textContent = remaining > 0 ? "Resend in " + remaining + "s" : label;
+    if (remaining <= 0) clearInterval(resendTimers.get(button));
+  };
+  if (seconds > 0) resendTimers.set(button, setInterval(tick, 1000));
+  tick();
+}
+
+async function resendAccess() {
+  const view = authView;
+  const button = document.getElementById("resendAccess");
+  const submit = document.getElementById("accessSubmit");
+  if (button.disabled || submit.disabled) return;
+  button.disabled = submit.disabled = true;
+  button.textContent = "Sending…";
+  try {
+    const result = accessStage === "login"
+      ? await authPost("resend-login", {challenge:challengeId})
+      : await authPost("forgot-password", {email:accessEmail});
+    if (view !== authView) return;
+    challengeId = result.challenge;
+    const input = document.getElementById("accessCode");
+    input.value = "";
+    input.focus();
+    countdown(button, result.retryAfter, "Resend email");
+    showToast("Check your inbox and spam folder for the latest email.", "success");
+  } catch (error) {
+    if (view === authView) {
+      countdown(button, 0, "Resend email");
+      showToast(error.message, "error");
+    }
+  } finally {
+    if (view === authView) submit.disabled = false;
+  }
+}
 
 function setAuthMode(mode) {
   authView++;
@@ -228,7 +279,20 @@ function setAuthMode(mode) {
     : "Create Verified Student Account";
 }
 
-function showEmailAccess(stage, id = "") {
+function showEmailAccess(stage, id = "", email = "", delay = 30) {
+  accessEmail = email;
+  let resend = document.getElementById("resendAccess");
+  if (!resend) {
+    resend = document.createElement("button");
+    resend.type = "button";
+    resend.id = "resendAccess";
+    resend.className = "btn btn-ghost btn-block";
+    resend.addEventListener("click", resendAccess);
+    document.getElementById("backToLogin").before(resend);
+  }
+  resend.classList.toggle("hidden", stage === "forgot");
+  countdown(resend, stage === "forgot" ? 0 : delay, "Resend email");
+  document.getElementById("accessSubmit").disabled = false;
   authView++;
   challengeId = id;
   accessStage = stage;
@@ -243,9 +307,10 @@ function showEmailAccess(stage, id = "") {
     el.querySelectorAll("input").forEach(input => input.disabled = !visible);
   }
   document.getElementById("authModalTitle").textContent = forgot ? "Forgot password?" : reset ? "Reset password" : "Verify sign-in";
-  document.getElementById("accessHint").textContent = forgot ? "Enter your student account email to request a reset code."
-    : (reset ? "If eligible, check your registered inbox for a reset code." : "Check your inbox for your sign-in code.")
-      + " Codes expire in 10 minutes. To request another, go back after one minute.";
+  document.getElementById("accessHint").textContent = forgot
+    ? "Use the email you registered with. If you never finished Student Details, choose New Student."
+    : "Check " + email + " (including Spam) for " + (reset ? "a reset code or account instructions." : "your sign-in code.")
+      + " Use the latest code within 10 minutes.";
   document.getElementById("accessSubmit").textContent = forgot ? "Send reset code" : reset ? "Save new password" : "Verify and sign in";
   document.getElementById(forgot ? "recoveryEmail" : "accessCode").focus();
 }
@@ -259,14 +324,16 @@ async function performLogin(email, password) {
   const view = authView;
   btn.disabled = true;
   try {
+    btn.textContent = "Checking sign-in…";
     const res = await authPost("login", {email, password});
     if (view !== authView) return;
     document.getElementById("loginPassword").value = "";
-    showEmailAccess("login", res.challenge);
+    showEmailAccess("login", res.challenge, email, res.retryAfter);
   } catch (err) {
     showToast(err.message, "error");
   } finally {
     btn.disabled = false;
+    btn.textContent = "Sign In";
   }
 }
 
@@ -276,12 +343,13 @@ async function submitEmailAccess(event) {
   const view = authView;
   btn.disabled = true;
   try {
+    btn.textContent = accessStage === "forgot" ? "Sending email…" : "Verifying…";
     if (accessStage === "forgot") {
       const email = document.getElementById("recoveryEmail").value.trim();
       const res = await authPost("forgot-password", {email});
       if (view !== authView) return;
       document.getElementById("loginEmail").value = email;
-      showEmailAccess("reset", res.challenge);
+      showEmailAccess("reset", res.challenge, email, res.retryAfter);
       return;
     }
     const data = {challenge:challengeId, code:document.getElementById("accessCode").value.trim()};
@@ -305,7 +373,10 @@ async function submitEmailAccess(event) {
   } catch (err) {
     showToast(err.message, "error");
   } finally {
-    btn.disabled = false;
+    if (view === authView) {
+      btn.disabled = false;
+      btn.textContent = accessStage === "forgot" ? "Send reset code" : accessStage === "reset" ? "Save new password" : "Verify and sign in";
+    }
   }
 }
 
@@ -313,23 +384,28 @@ async function sendOtp() {
   const email = document.getElementById("regEmail").value.trim();
   if (!email) { showToast("Enter your email address first.", "error"); return; }
   const btn = document.getElementById("btnSendOtp");
+  const view = authView;
+  btn.textContent = "Sending…";
   btn.disabled = true;
   try {
     const res = await apiFetch("/api/auth/send-otp", {
       method: "POST",
       body: JSON.stringify({ email })
     });
+    if (view !== authView) return;
+    countdown(btn, res.retryAfter, "Resend code");
     const banner = document.getElementById("otpBanner");
     signupChallenge = res.challenge;
-    banner.textContent = "Check " + email + " for a code valid for 10 minutes. Wait a minute before resending.";
+    banner.textContent = "Check " + email + " for a code valid for 10 minutes. Check Spam too. Finish Student Details to create your account.";
     document.getElementById("regOtp").value = "";
     banner.classList.remove("hidden");
     document.getElementById("otpInputWrap").classList.remove("hidden");
     showToast("Verification code sent!", "success");
+    document.getElementById("regOtp").focus();
   } catch (err) {
+    if (view !== authView) return;
     showToast(err.message, "error");
-  } finally {
-    btn.disabled = false;
+    countdown(btn, 0, "Send OTP");
   }
 }
 
@@ -391,6 +467,7 @@ async function completeRegistration(e) {
 }
 
 function resetRegisterUi() {
+  countdown(document.getElementById("btnSendOtp"), 0, "Send OTP");
   signupChallenge = registrationProof = "";
   verifiedRegEmail = "";
   regIdCardDataUrl = "";
@@ -507,7 +584,9 @@ function switchTab(name) {
   if (name === "admin") loadAdminClaims();
 }
 
+let itemRequest = 0;
 async function loadItems() {
+  const request = ++itemRequest;
   const params = new URLSearchParams({
     type: document.getElementById("filterType").value,
     status: document.getElementById("filterStatus").value,
@@ -517,6 +596,7 @@ async function loadItems() {
   });
 
   const { items } = await apiFetch(`/api/items?${params.toString()}`);
+  if (request !== itemRequest || !currentUser) return;
   renderItemGrid("itemsGrid", "emptyItems", items);
 }
 

@@ -151,7 +151,11 @@ public final class PostgresJsonStore {
         }
     }
 
+    // The schema is shared by every repository. Retry on failure or a database switch.
+    private static String initializedDatabase;
+
     public static synchronized void ensureSchema(String databaseUrl) throws Exception {
+        if (databaseUrl != null && databaseUrl.equals(initializedDatabase)) return;
         try (Connection connection = open(databaseUrl);
              Statement statement = connection.createStatement()) {
             statement.executeUpdate(
@@ -162,6 +166,7 @@ public final class PostgresJsonStore {
                     ")"
             );
         }
+        initializedDatabase = databaseUrl;
     }
 
     public static String read(String databaseUrl, String key) {
@@ -176,7 +181,8 @@ public final class PostgresJsonStore {
                 }
             }
         } catch (Exception e) {
-            System.err.println("Warning: PostgreSQL read failed for '" + key + "' (" + e.getClass().getSimpleName() + ").");
+            // A failed read must never look like a missing account store on startup.
+            throw new IllegalStateException("PostgreSQL read failed for " + key + " (" + e.getClass().getSimpleName() + ").");
         }
         return null;
     }

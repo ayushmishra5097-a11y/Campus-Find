@@ -77,26 +77,41 @@ public class AuthService {
         nextSend.values().removeIf(t -> t <= now);
         while (!sendTimes.isEmpty() && sendTimes.peekFirst() <= now - 60000) sendTimes.removeFirst();
         String key = purpose + ":" + email;
-        if (sendTimes.size() >= 30 || nextSend.containsKey(key))
+        if (sendTimes.size() >= 30)
             throw new CampusFindException("Please wait a minute before requesting another code.", 429);
-        nextSend.put(key, now + 60000);
+        long remaining = nextSend.getOrDefault(key, 0L) - now;
+        if (remaining > 0)
+            throw new CampusFindException("Please wait " + ((remaining+999)/1000) + " seconds before requesting another code.", 429);
+        nextSend.put(key, now + 30000);
         sendTimes.addLast(now);
     }
 
-    private Map<String,Object> issue(String email, String purpose, boolean eligible) {
+    private Map<String,Object> issue(String email, String purpose, String guidance) {
+        return issue(email, purpose, guidance, null);
+    }
+
+    private Map<String,Object> issue(String email, String purpose, String guidance, String previousLogin) {
         if (!emailService.isLiveEmailEnabled())
             throw new CampusFindException("Email delivery is not configured. Contact CampusFind support.", 503);
         reserveSend(email, purpose);
         String id = SecurityUtil.generateSessionToken();
-        if (eligible) {
+        if (guidance != null) {
+            // Keep account status private. Only the mailbox owner sees the next step.
+            emailService.sendNotificationEmail(email, "CampusFind account recovery",
+                    "We received a password reset request. " + guidance
+                    + " If you did not request this, ignore this message.");
+        } else {
             String code = SecurityUtil.generateNumericCode(6);
             emailService.sendOtpEmail(email, code, 10, purpose);
             synchronized (this) {
+                // A reset or a successful sign-in may have consumed this challenge during delivery.
+                if (previousLogin != null && !otpStore.containsKey(previousLogin))
+                    throw new ValidationException("Sign in again to request a new code.");
                 otpStore.values().removeIf(c -> c.email().equals(email) && c.purpose().equals(purpose));
                 otpStore.put(id, new Challenge(email, purpose, code, System.currentTimeMillis()+OTP_TTL_MILLIS, 0));
             }
         }
-        return Map.of("challenge", id, "expiresInMinutes", 10);
+        return Map.of("challenge", id, "expiresInMinutes", 10, "retryAfter", 30);
     }
 
     private synchronized String consume(String id, String purpose, String code) {
@@ -118,7 +133,7 @@ public class AuthService {
         String email = validateEmail(rawEmail);
         if (userRepo.findByEmail(email).isPresent())
             throw new ValidationException("Already registered. Sign in or choose Forgot password.");
-        return issue(email, "signup", true);
+        return issue(email, "signup", null);
     }
 
     public synchronized Map<String,Object> verifyEmailOtp(String id, String code) {
@@ -131,8 +146,19 @@ public class AuthService {
     public Map<String,Object> forgotPassword(String rawEmail) {
         String email = validateEmail(rawEmail);
         User user = userRepo.findByEmail(email).orElse(null);
-        return issue(email, "reset", user != null && !user.isAdmin() && user.isEmailVerified()
-                && !isDisabledProductionDemoAccount(email));
+        String guidance = null;
+        if (user == null) guidance = "There is no completed account for this address. Choose New Student and finish both registration steps, or use the email you registered with.";
+        else if (user.isAdmin()) guidance = "Administrator passwords are managed by the site operator. Contact the operator to update the administrator password.";
+        else if (!user.isEmailVerified() || isDisabledProductionDemoAccount(email))
+            guidance = "This account cannot use student password recovery. Contact the campus administrator for account verification.";
+        return issue(email, "reset", guidance);
+    }
+
+    public Map<String,Object> resendLogin(String id) {
+        Challenge previous = otpStore.get(id);
+        if (previous == null || !"login".equals(previous.purpose()) || previous.expiry() <= System.currentTimeMillis())
+            throw new ValidationException("Sign in again to request a new code.");
+        return issue(previous.email(), "login", null, id);
     }
 
     public synchronized void resetPassword(String id, String code, String password) {
@@ -238,14 +264,14 @@ public class AuthService {
         }
         if (isDisabledProductionDemoAccount(email)) {
             recordLoginFailure(rateKey);
-            throw new UnauthorizedException("Invalid email or password.");
+            throw new UnauthorizedException("Check your registered email and password. If you only verified your email, finish New Student registration.");
         }
 
         User user = userRepo.findByEmail(email).orElse(null);
         String checkedHash = user == null ? "" : user.getPasswordHash();
         if (user == null || !SecurityUtil.verify(password, user.getPasswordSalt(), checkedHash)) {
             recordLoginFailure(rateKey);
-            throw new UnauthorizedException("Invalid email or password.");
+            throw new UnauthorizedException("Check your registered email and password. If you only verified your email, finish New Student registration.");
         }
 
         String originalHash = checkedHash;
@@ -260,7 +286,7 @@ public class AuthService {
                 originalHash = latest.getPasswordHash();
             }
         }
-        Map<String,Object> pending = issue(email, "login", true);
+        Map<String,Object> pending = issue(email, "login", null);
         synchronized (this) {
             User latest = userRepo.findByEmail(email).orElseThrow();
             if (!originalHash.equals(latest.getPasswordHash())) {
@@ -447,7 +473,7 @@ public class AuthService {
     }
 
     private String validateEmail(String rawEmail) {
-        String email = rawEmail == null ? "" : rawEmail.trim().toLowerCase();
+        String email = rawEmail == null ? "" : rawEmail.trim().toLowerCase(java.util.Locale.ROOT);
         if (!EMAIL_PATTERN.matcher(email).matches()) {
             throw new ValidationException("Please enter a valid email address.");
         }
