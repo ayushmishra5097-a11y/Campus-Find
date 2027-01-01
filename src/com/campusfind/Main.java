@@ -85,7 +85,7 @@ public class Main {
             StorageService storageService = "cloudinary".equals(config.getStorageProvider())
                     ? new CloudinaryStorageService(config)
                     : new LocalStorageService(config.getUploadsDir());
-            EmailService emailService = "https".equals(config.getEmailProvider()) || "resend".equals(config.getEmailProvider())
+            EmailService emailService = "brevo".equals(config.getEmailProvider()) || "https".equals(config.getEmailProvider()) || "resend".equals(config.getEmailProvider())
                     ? new HttpsEmailService(config)
                     : new DevEmailService();
 
