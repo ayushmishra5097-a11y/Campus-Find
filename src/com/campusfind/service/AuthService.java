@@ -40,7 +40,9 @@ public class AuthService {
             "admin@campus.edu"
     );
 
-    private record OtpEntry(String code, long expiresAtMillis, boolean verified, int attempts) {}
+    private record Challenge(String email, String purpose, String code, long expiry, int attempts) {}
+    private final Map<String, Long> nextSend = new ConcurrentHashMap<>();
+    private final Deque<Long> sendTimes = new java.util.ArrayDeque<>();
     private record SessionEntry(String userId, long expiresAtMillis) {}
 
     private final AppConfig config;
@@ -50,7 +52,7 @@ public class AuthService {
     private final NotificationService notificationService;
     private final Path sessionsFile;
 
-    private final Map<String, OtpEntry> otpStore = new ConcurrentHashMap<>();
+    private final Map<String, Challenge> otpStore = new ConcurrentHashMap<>();
     private final Map<String, SessionEntry> sessions = new ConcurrentHashMap<>();
     private final Map<String, Deque<Long>> loginFailures = new ConcurrentHashMap<>();
 
@@ -69,79 +71,93 @@ public class AuthService {
         ensureBootstrapAccounts();
     }
 
-    public Map<String, Object> sendEmailOtp(String rawEmail) {
-        String email = validateEmail(rawEmail);
-        if (config.isProd() && !emailService.isLiveEmailEnabled()) {
-            throw new CampusFindException("Student email verification is not configured.", 503);
-        }
-        if (userRepo.findByEmail(email).isPresent()) {
-            throw new ValidationException("An account with this email already exists. Please sign in instead.");
-        }
-        String code = SecurityUtil.generateNumericCode(6);
-        long expiresAt = System.currentTimeMillis() + OTP_TTL_MILLIS;
-        otpStore.put(email, new OtpEntry(code, expiresAt, false, 0));
-
-        try {
-            emailService.sendOtpEmail(email, code, 10);
-        } catch (RuntimeException e) {
-            otpStore.remove(email);
-            throw e;
-        }
-
-        Map<String, Object> res = new LinkedHashMap<>();
-        res.put("email", email);
-        res.put("expiresInMinutes", 10);
-        res.put("institutional", isInstitutionalEmail(email));
-        // Security (Audit S2): demoOtp is ONLY returned when APP_ENV=dev AND ALLOW_DEMO_OTP=true
-        if (config.allowDemoOtp()) {
-            res.put("demoOtp", code);
-        }
-        res.put("message", emailService.isLiveEmailEnabled()
-                ? "Verification code sent to " + email + ". Please check your inbox."
-                : "Verification code generated for " + email + " (valid for 10 minutes).");
-        return res;
+    private synchronized void reserveSend(String email, String purpose) {
+        long now = System.currentTimeMillis();
+        otpStore.values().removeIf(c -> c.expiry() <= now);
+        nextSend.values().removeIf(t -> t <= now);
+        while (!sendTimes.isEmpty() && sendTimes.peekFirst() <= now - 60000) sendTimes.removeFirst();
+        String key = purpose + ":" + email;
+        if (sendTimes.size() >= 30 || nextSend.containsKey(key))
+            throw new CampusFindException("Please wait a minute before requesting another code.", 429);
+        nextSend.put(key, now + 60000);
+        sendTimes.addLast(now);
     }
 
-    public Map<String, Object> verifyEmailOtp(String rawEmail, String rawCode) {
-        String email = validateEmail(rawEmail);
-        String code = rawCode == null ? "" : rawCode.trim();
-        OtpEntry entry = otpStore.get(email);
-
-        if (entry == null) {
-            throw new ValidationException("Please request a verification code first.");
+    private Map<String,Object> issue(String email, String purpose, boolean eligible) {
+        if (!emailService.isLiveEmailEnabled())
+            throw new CampusFindException("Email delivery is not configured. Contact CampusFind support.", 503);
+        reserveSend(email, purpose);
+        String id = SecurityUtil.generateSessionToken();
+        if (eligible) {
+            String code = SecurityUtil.generateNumericCode(6);
+            emailService.sendOtpEmail(email, code, 10, purpose);
+            synchronized (this) {
+                otpStore.values().removeIf(c -> c.email().equals(email) && c.purpose().equals(purpose));
+                otpStore.put(id, new Challenge(email, purpose, code, System.currentTimeMillis()+OTP_TTL_MILLIS, 0));
+            }
         }
-        if (System.currentTimeMillis() > entry.expiresAtMillis()) {
-            otpStore.remove(email);
-            throw new ValidationException("Verification code expired. Please request a new one.");
-        }
-        if (entry.attempts() >= OTP_MAX_ATTEMPTS) {
-            otpStore.remove(email);
-            throw new ValidationException("Too many incorrect attempts. Please request a new verification code.");
-        }
-        if (!entry.code().equals(code)) {
-            otpStore.put(email, new OtpEntry(entry.code(), entry.expiresAtMillis(), false, entry.attempts() + 1));
-            int remaining = OTP_MAX_ATTEMPTS - (entry.attempts() + 1);
-            throw new ValidationException("Incorrect verification code (" + remaining + " attempts left).");
-        }
-
-        otpStore.put(email, new OtpEntry(entry.code(), entry.expiresAtMillis(), true, entry.attempts()));
-        boolean institutional = isInstitutionalEmail(email);
-        Map<String, Object> res = new LinkedHashMap<>();
-        res.put("email", email);
-        res.put("verified", true);
-        res.put("institutional", institutional);
-        res.put("message", institutional
-                ? "Institutional email verified! Your student identity will be auto-verified."
-                : "Email verified! Complete your college details (Admin can verify your student ID).");
-        return res;
+        return Map.of("challenge", id, "expiresInMinutes", 10);
     }
 
-    public Map<String, Object> registerStudent(Map<String, Object> body) {
-        String email = validateEmail(SimpleJson.str(body, "email"));
-        OtpEntry entry = otpStore.get(email);
-        if (entry == null || !entry.verified() || System.currentTimeMillis() > entry.expiresAtMillis()) {
-            throw new ValidationException("Please verify your email address with the 6-digit OTP first.");
+    private synchronized String consume(String id, String purpose, String code) {
+        Challenge c = otpStore.get(id);
+        if (c == null || !purpose.equals(c.purpose()) || c.expiry() <= System.currentTimeMillis())
+            throw new ValidationException("Code expired or invalid. Request a new code.");
+        otpStore.remove(id);
+        if (!c.code().equals(code)) {
+            int attempts = c.attempts()+1;
+            if (attempts < OTP_MAX_ATTEMPTS)
+                otpStore.put(id, new Challenge(c.email(), purpose, c.code(), c.expiry(), attempts));
+            throw new ValidationException(attempts >= OTP_MAX_ATTEMPTS
+                    ? "Too many attempts. Request a new code." : "Incorrect code. Try again.");
         }
+        return c.email();
+    }
+
+    public Map<String,Object> sendEmailOtp(String rawEmail) {
+        String email = validateEmail(rawEmail);
+        if (userRepo.findByEmail(email).isPresent())
+            throw new ValidationException("Already registered. Sign in or choose Forgot password.");
+        return issue(email, "signup", true);
+    }
+
+    public synchronized Map<String,Object> verifyEmailOtp(String id, String code) {
+        String email = consume(id, "signup", code);
+        String proof = SecurityUtil.generateSessionToken();
+        otpStore.put(proof, new Challenge(email, "registration", "", System.currentTimeMillis()+OTP_TTL_MILLIS, 0));
+        return Map.of("email", email, "proof", proof, "message", "Email verified. Complete your student details.");
+    }
+
+    public Map<String,Object> forgotPassword(String rawEmail) {
+        String email = validateEmail(rawEmail);
+        User user = userRepo.findByEmail(email).orElse(null);
+        return issue(email, "reset", user != null && !user.isAdmin() && user.isEmailVerified()
+                && !isDisabledProductionDemoAccount(email));
+    }
+
+    public synchronized void resetPassword(String id, String code, String password) {
+        if (password == null || password.length() < 12 || password.isBlank() || password.length() > 256)
+            throw new ValidationException("Use 12 to 256 characters for your new password.");
+        String email = consume(id, "reset", code);
+        User user = userRepo.findByEmail(email).filter(u -> !u.isAdmin() && u.isEmailVerified())
+                .orElseThrow(() -> new ValidationException("Request a new code."));
+        String salt = SecurityUtil.generateSalt();
+        user.setPasswordSalt(salt);
+        user.setPasswordHash(SecurityUtil.hashWithSalt(password, salt));
+        userRepo.save(user);
+        otpStore.values().removeIf(c -> email.equals(c.email()));
+        loginFailures.keySet().removeIf(k -> k.startsWith(email+"|"));
+        nextSend.remove("login:" + email);
+        revokeSessionsForUser(user.getId());
+        persistSessions();
+    }
+
+    public synchronized Map<String, Object> registerStudent(Map<String, Object> body) {
+        String proof = SimpleJson.str(body, "proof");
+        Challenge grant = otpStore.get(proof);
+        if (grant == null || !"registration".equals(grant.purpose()) || grant.expiry() <= System.currentTimeMillis())
+            throw new ValidationException("Verify your email again.");
+        String email = grant.email();
         if (userRepo.findByEmail(email).isPresent()) {
             throw new ValidationException("This email is already registered.");
         }
@@ -192,7 +208,7 @@ public class AuthService {
         user.setCreatedAt(Instant.now().toString());
         userRepo.save(user);
 
-        otpStore.remove(email);
+        otpStore.remove(proof);
         String token = createSession(user);
 
         notificationService.notifyUser(
@@ -226,20 +242,39 @@ public class AuthService {
         }
 
         User user = userRepo.findByEmail(email).orElse(null);
-        if (user == null || !SecurityUtil.verify(password, user.getPasswordSalt(), user.getPasswordHash())) {
+        String checkedHash = user == null ? "" : user.getPasswordHash();
+        if (user == null || !SecurityUtil.verify(password, user.getPasswordSalt(), checkedHash)) {
             recordLoginFailure(rateKey);
             throw new UnauthorizedException("Invalid email or password.");
         }
 
-        // Transparently upgrade legacy SHA-256 hash to PBKDF2WithHmacSHA256 on successful login!
-        if (SecurityUtil.needsRehash(user.getPasswordHash())) {
-            String newSalt = SecurityUtil.generateSalt();
-            user.setPasswordSalt(newSalt);
-            user.setPasswordHash(SecurityUtil.hashWithSalt(password, newSalt));
-            userRepo.save(user);
+        String originalHash = checkedHash;
+        synchronized (this) {
+            if (SecurityUtil.needsRehash(originalHash)) {
+                User latest = userRepo.findByEmail(email).orElseThrow();
+                if (!originalHash.equals(latest.getPasswordHash())) throw new UnauthorizedException("Sign in again.");
+                String salt = SecurityUtil.generateSalt();
+                latest.setPasswordSalt(salt);
+                latest.setPasswordHash(SecurityUtil.hashWithSalt(password, salt));
+                userRepo.save(latest);
+                originalHash = latest.getPasswordHash();
+            }
         }
+        Map<String,Object> pending = issue(email, "login", true);
+        synchronized (this) {
+            User latest = userRepo.findByEmail(email).orElseThrow();
+            if (!originalHash.equals(latest.getPasswordHash())) {
+                otpStore.remove((String) pending.get("challenge"));
+                throw new UnauthorizedException("Password changed. Sign in again.");
+            }
+            loginFailures.remove(rateKey);
+        }
+        return pending;
+    }
 
-        loginFailures.remove(rateKey);
+    public synchronized Map<String,Object> verifyLogin(String id, String code) {
+        String email = consume(id, "login", code);
+        User user = userRepo.findByEmail(email).orElseThrow(() -> new UnauthorizedException("Sign in again."));
         String token = createSession(user);
 
         Map<String, Object> res = new LinkedHashMap<>();
