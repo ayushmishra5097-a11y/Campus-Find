@@ -54,7 +54,8 @@ public class HttpsEmailService implements EmailService {
 
     @Override
     public void sendNotificationEmail(String recipientEmail, String subject, String bodyText) {
-        sendJson(recipientEmail, subject, bodyText);
+        if (!sendJson(recipientEmail, subject, bodyText))
+            throw new CampusFindException("Email delivery failed. Please try again later.", 502);
     }
 
     @Override
