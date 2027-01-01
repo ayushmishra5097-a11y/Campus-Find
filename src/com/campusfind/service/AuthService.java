@@ -51,6 +51,8 @@ public class AuthService {
     private final EmailService emailService;
     private final NotificationService notificationService;
     private final Path sessionsFile;
+    // Owner authority is derived at startup, never from an editable role or request field.
+    private final String ownerId;
 
     private final Map<String, Challenge> otpStore = new ConcurrentHashMap<>();
     private final Map<String, SessionEntry> sessions = new ConcurrentHashMap<>();
@@ -69,6 +71,8 @@ public class AuthService {
         this.sessionsFile = config.getDataDir().resolve("sessions.json");
         loadSessions();
         ensureBootstrapAccounts();
+        String ownerEmail = config.isProd() ? config.getAdminEmail() : "admin@campus.edu";
+        ownerId = userRepo.findByEmail(ownerEmail).filter(User::isAdmin).map(User::getId).orElse(null);
     }
 
     private synchronized void reserveSend(String email, String purpose) {
@@ -148,7 +152,7 @@ public class AuthService {
         User user = userRepo.findByEmail(email).orElse(null);
         String guidance = null;
         if (user == null) guidance = "There is no completed account for this address. Choose New Student and finish both registration steps, or use the email you registered with.";
-        else if (user.isAdmin()) guidance = "Administrator passwords are managed by the site operator. Contact the operator to update the administrator password.";
+        else if (isOwner(user)) guidance = "Administrator passwords are managed by the site operator. Contact the operator to update the administrator password.";
         else if (!user.isEmailVerified() || isDisabledProductionDemoAccount(email))
             guidance = "This account cannot use student password recovery. Contact the campus administrator for account verification.";
         return issue(email, "reset", guidance);
@@ -165,7 +169,7 @@ public class AuthService {
         if (password == null || password.length() < 12 || password.isBlank() || password.length() > 256)
             throw new ValidationException("Use 12 to 256 characters for your new password.");
         String email = consume(id, "reset", code);
-        User user = userRepo.findByEmail(email).filter(u -> !u.isAdmin() && u.isEmailVerified())
+        User user = userRepo.findByEmail(email).filter(u -> !isOwner(u) && u.isEmailVerified() && !isDisabledProductionDemoAccount(email))
                 .orElseThrow(() -> new ValidationException("Request a new code."));
         String salt = SecurityUtil.generateSalt();
         user.setPasswordSalt(salt);
@@ -342,6 +346,43 @@ public class AuthService {
         return user;
     }
 
+    private boolean isOwner(User user) {
+        return ownerId != null && ownerId.equals(user.getId()) && user.isAdmin();
+    }
+
+    public synchronized Map<String,Object> managementView(String token) {
+        boolean owner = isOwner(requireAdmin(token));
+        List<Map<String,Object>> accounts = userRepo.findAll().stream()
+                .filter(u -> !isOwner(u) && (owner || !u.isAdmin()))
+                .filter(u -> !isDisabledProductionDemoAccount(u.getEmail()))
+                .map(u -> u.isAdmin()
+                        ? Map.<String,Object>of("id", u.getId(), "email", u.getEmail(),
+                                "fullName", u.getFullName(), "role", User.ROLE_ADMIN)
+                        : u.toPublicMap()).toList();
+        return Map.of("students", accounts, "canManageAdmins", owner);
+    }
+
+    public synchronized void changeAdminAccess(String token, String id, String action) {
+        if (!isOwner(requireAdmin(token))) throw new UnauthorizedException("Super Admin access required.");
+        if (!"grant".equals(action) && !"revoke".equals(action))
+            throw new ValidationException("Choose grant or revoke.");
+        User target = userRepo.findById(id).orElseThrow(() -> new ItemNotFoundException("User not found."));
+        if (isOwner(target) || isDisabledProductionDemoAccount(target.getEmail()))
+            throw new UnauthorizedException("This account is protected.");
+        boolean grant = "grant".equals(action);
+        if (grant && !target.isEmailVerified()) throw new ValidationException("Verify the account email first.");
+        if (grant == target.isAdmin()) throw new CampusFindException("Access already changed. Refresh the list.", 409);
+        // No pre-change session or pending code should acquire elevated permissions.
+        revokeSessionsForUser(id);
+        otpStore.values().removeIf(c -> target.getEmail().equalsIgnoreCase(c.email()));
+        try {
+            persistSessions(true);
+            userRepo.saveAdminAccess(target, grant);
+        } catch (RuntimeException ex) {
+            throw new CampusFindException("Could not save permissions. Refresh and check the account before retrying.", 503);
+        }
+    }
+
     public User updateProfile(User currentUser, Map<String, Object> body) {
         String phone = SimpleJson.str(body, "phone");
         if (!phone.isEmpty()) currentUser.setPhone(phone);
@@ -374,9 +415,10 @@ public class AuthService {
                 .toList();
     }
 
-    public User reviewStudentIdentity(String userId, boolean approve, String note) {
+    public synchronized User reviewStudentIdentity(String userId, boolean approve, String note) {
         User student = userRepo.findById(userId)
                 .orElseThrow(() -> new ItemNotFoundException("Student not found: " + userId));
+        if (student.isAdmin()) throw new UnauthorizedException("Only student accounts can be reviewed.");
         student.setIdentityStatus(approve ? IdentityStatus.VERIFIED : IdentityStatus.REJECTED);
         student.setIdentityNote(note != null ? note.trim() : "");
         userRepo.save(student);
@@ -457,7 +499,9 @@ public class AuthService {
         }
     }
 
-    private void persistSessions() {
+    private void persistSessions() { persistSessions(false); }
+
+    private synchronized void persistSessions(boolean strict) {
         long now = System.currentTimeMillis();
         List<Map<String, Object>> rows = new ArrayList<>();
         for (Map.Entry<String, SessionEntry> e : sessions.entrySet()) {
@@ -469,7 +513,16 @@ public class AuthService {
                 rows.add(row);
             }
         }
-        JsonFileStore.writeListAtomic(sessionsFile, rows);
+        String db = System.getenv("DATABASE_URL");
+        if (strict && db != null && !db.isBlank()) {
+            try {
+                com.campusfind.util.PostgresJsonStore.write(db, "sessions", SimpleJson.stringify(rows));
+            } catch (Exception ex) {
+                throw new IllegalStateException("Could not revoke sessions.", ex);
+            }
+        } else {
+            JsonFileStore.writeListAtomic(sessionsFile, rows);
+        }
     }
 
     private String validateEmail(String rawEmail) {
