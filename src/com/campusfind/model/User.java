@@ -19,6 +19,9 @@ public class User {
     private String fullName;
     private String email;
     private boolean emailVerified;
+    private String googleSubject = ""; // Google's stable account identifier, never returned to the browser
+    public String getGoogleSubject() { return googleSubject; }
+    public void setGoogleSubject(String subject) { googleSubject = subject; }
     private IdentityStatus identityStatus; // PENDING_REVIEW, VERIFIED, REJECTED
     private String identityNote;
     private String rollNo;          // University / College Registration or Roll No
@@ -74,6 +77,7 @@ public class User {
      */
     public Map<String, Object> toStorageMap() {
         Map<String, Object> map = toPublicMap();
+        if (!googleSubject.isBlank()) map.put("googleSubject", googleSubject);
         map.put("passwordHash", passwordHash != null ? passwordHash : "");
         map.put("passwordSalt", passwordSalt != null ? passwordSalt : "");
         return map;
