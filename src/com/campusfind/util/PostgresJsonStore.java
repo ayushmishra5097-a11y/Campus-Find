@@ -252,7 +252,7 @@ public final class PostgresJsonStore {
         }
     }
 
-    private static Connection open(String databaseUrl) throws Exception {
+    static Connection open(String databaseUrl) throws Exception {
         ParsedConnection parsed = parseConnectionString(databaseUrl);
         try {
             Class.forName("org.postgresql.Driver");

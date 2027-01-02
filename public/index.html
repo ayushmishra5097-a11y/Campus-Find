@@ -283,6 +283,10 @@
         <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2q0-5 7-5t7 5v2M16 4q7 4 0 8m2 3q4 1 4 6"/></svg>
         Users
       </button>
+      <button class="tab hidden" id="tabBtnLog" data-tab="log" role="tab" aria-selected="false" aria-controls="tab-log">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+        Admin log
+      </button>
     </nav>
 
     <!-- Tab: Browse Items -->
@@ -424,7 +428,43 @@
         <div id="adminStudentsList"></div>
       </div>
     </section>
+    <section id="tab-log" role="tabpanel" class="tab-panel" aria-labelledby="tabBtnLog">
+      <div class="section-intro">
+        <h2>Admin activity log</h2>
+        <p>Only the Super Admin can see this history. Newest first, in India Standard Time (IST).</p>
+      </div>
+      <div class="panel-box directory">
+        <form id="logSearch">
+          <input type="search" class="input" id="logQuery" placeholder="Search the log" aria-label="Search by admin, action, reason or reference" maxlength="120" />
+          <button class="btn btn-primary">Search</button>
+          <button class="btn btn-ghost" id="logReset" type="button">Reset</button>
+        </form>
+        <div class="directory-nav">
+          <span role="status" id="logCount"></span>
+          <nav aria-label="Activity pages">
+            <button class="btn btn-ghost btn-sm" id="logPrev" disabled>Previous</button>
+            <button class="btn btn-ghost btn-sm" id="logNext" disabled>Next</button>
+          </nav>
+        </div>
+        <div id="logList"></div>
+      </div>
+    </section>
   </main>
+
+  <dialog id="reasonDialog" aria-labelledby="reasonTitle">
+    <form method="dialog" class="modal-body">
+      <h2 id="reasonTitle">Confirm action</h2>
+      <p id="reasonContext"></p>
+      <label class="form-group">Reason for the admin log
+        <textarea class="input" id="actionReason" rows="3" required maxlength="300" autofocus placeholder="Briefly explain your decision"></textarea>
+      </label>
+      <p class="modal-subtitle">Only the Super Admin can read this reason. Leave out passwords, codes and private documents.</p>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" formnovalidate value="cancel">Cancel</button>
+        <button class="btn btn-primary" value="confirm">Confirm</button>
+      </div>
+    </form>
+  </dialog>
 
   <footer class="footer">
     <div class="container footer-inner">
