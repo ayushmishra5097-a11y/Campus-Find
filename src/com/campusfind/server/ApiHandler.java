@@ -181,10 +181,7 @@ public class ApiHandler implements HttpHandler {
             // ==================== PRIVATE AUTHORIZED FILES ====================
             if ("GET".equals(method) && path.startsWith("/api/files/private/")) {
                 User user = authService.requireUser(token);
-                boolean allowed = authService.canViewId(user, path) || (user.isAdmin()
-                        ? claimService.getAllClaims().stream().anyMatch(c -> path.equals(c.getProofImagePath()))
-                        : claimService.canUserAccessPrivateFile(path, user));
-                if (!allowed) {
+                if (!claimService.canUserAccessPrivateFile(path, user)) {
                     sendJson(exchange, 403, Map.of("error", "You do not have permission to view this private file."));
                     return;
                 }
