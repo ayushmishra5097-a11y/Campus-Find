@@ -94,7 +94,7 @@ public class Main {
             MatchingService matchingService = new MatchingService(itemRepo);
             AuthService authService = new AuthService(config, userRepo, storageService, emailService, notificationService);
             ItemService itemService = new ItemService(itemRepo, storageService, matchingService, notificationService);
-            ClaimService claimService = new ClaimService(claimRepo, itemRepo, itemService, storageService, notificationService);
+            ClaimService claimService = new ClaimService(claimRepo, itemRepo, itemService, storageService, notificationService, authService);
             AbuseReportService abuseService = new AbuseReportService(abuseRepo, itemService);
 
             // 5. Embedded Core Java HTTP Server
