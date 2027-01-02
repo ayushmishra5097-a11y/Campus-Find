@@ -372,7 +372,12 @@ public class AuthService {
         return view;
     }
 
-    private void requireOwner(String token) {
+    public String accountLabel(String token, String id) {
+        requireOwner(token);
+        return userRepo.findById(id).map(u -> u.getFullName() + " · " + u.getId()).orElse(id);
+    }
+
+    public void requireOwner(String token) {
         if (!isOwner(requireAdmin(token))) throw new UnauthorizedException("Super Admin access required.");
     }
 
