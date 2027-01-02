@@ -10,6 +10,11 @@ import java.util.Map;
  */
 public class LostItem extends Item {
     private String rewardNote;
+    // Optional for historical records. One handover may resolve two reports.
+    private String recoveredVia = "";
+
+    public String getRecoveredVia() { return recoveredVia; }
+    public void setRecoveredVia(String id) { recoveredVia = id == null ? "" : id; }
 
     public LostItem() {
         super();
@@ -39,6 +44,7 @@ public class LostItem extends Item {
         // Contact stays hidden unless authorized (owner, admin, or returned/handover).
         Map<String, Object> map = super.toPublicMap(includePrivateContact);
         map.put("rewardNote", rewardNote != null ? rewardNote : "");
+        if (includePrivateContact) map.put("recoveredVia", recoveredVia);
         map.put("verificationQuestion", "");
         return map;
     }
