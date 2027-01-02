@@ -25,7 +25,9 @@ let profileIdCardDataUrl = "";
 
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
-  const initialization = await Promise.allSettled([loadMeta(), loadPublicStats(), restoreSession()]);
+  // Public and signed-in counters can share the first request.
+  const stats = apiFetch("/api/stats");
+  const initialization = await Promise.allSettled([loadMeta(), loadPublicStats(stats), restoreSession(stats)]);
   if (initialization[0].status === "rejected") {
     console.error("CampusFind options could not be loaded.", initialization[0].reason);
     showToast("Some campus options could not be loaded. Please reload.", "error");
@@ -34,6 +36,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 });
 
 function bindEvents() {
+  document.getElementById("btnCompleteRegister").textContent = "Complete registration";
+  document.getElementById("itemsGrid").insertAdjacentHTML("afterend",
+    '<nav id="pages" class="claim-actions" style="margin-top:16px" aria-label="Item pages"></nav>');
+  document.getElementById("profileBanner").insertAdjacentHTML("afterend",
+    '<details class="panel-box" style="margin-bottom:16px"><summary id="inboxLabel">Notifications</summary><div id="inbox" class="stack-list"></div></details>');
   // Brand home
   document.getElementById("brandHomeLink").addEventListener("click", (e) => {
     if (currentUser) { e.preventDefault(); switchTab("browse"); }
@@ -61,13 +68,20 @@ function bindEvents() {
     const button = event.target.closest?.("[data-action]");
     if (!button) return;
     const id = button.dataset.id;
+    const box = button.closest(".claim-box");
     switch (button.dataset.action) {
+      case "page":
+        loadItems(Number(button.dataset.page)).then(() => document.getElementById("itemsGrid").scrollIntoView()).catch(e => showToast(e.message, "error"));
+        break;
+      case "read": markNotificationsRead(); break;
+      case "reply": submitEvidence(button, box, id); break;
+      case "close-lost": closeRecovered(button, box, id); break;
       case "open-item": openDetailModal(id); break;
       case "review-student": window.reviewStudentIdentity(id, button.dataset.approve === "true"); break;
       case "resolve-abuse": window.resolveAbuseReport(id); break;
-      case "review-claim": window.reviewClaim(id, button.dataset.approve === "true"); break;
-      case "request-claim-info": window.requestClaimInfo(id); break;
-      case "confirm-handover": window.confirmHandover(id); break;
+      case "review-claim": window.reviewClaim(id, button.dataset.approve === "true", box); break;
+      case "request-claim-info": window.requestClaimInfo(id, box); break;
+      case "confirm-handover": window.confirmHandover(id, box); break;
     }
   });
 
@@ -137,7 +151,7 @@ function bindEvents() {
         clearTimeout(searchTimer);
         searchTimer = setTimeout(() => { if (currentUser) loadItems(); }, 250);
       });
-    } else el.addEventListener("change", loadItems);
+    } else el.addEventListener("change", () => loadItems());
   });
   document.getElementById("btnClearFilters").addEventListener("click", () => {
     document.getElementById("searchInput").value = "";
@@ -167,7 +181,7 @@ async function apiFetch(url, options = {}) {
 }
 
 // ---------- Session & Auth ----------
-async function restoreSession() {
+async function restoreSession(stats) {
   let user;
   try {
     ({ user } = await apiFetch("/api/auth/me"));
@@ -185,7 +199,7 @@ async function restoreSession() {
   if (currentUser) return;
   currentUser = user;
   renderAuthState();
-  await refreshDashboard();
+  await refreshDashboard(stats);
 }
 
 function renderAuthState() {
@@ -207,6 +221,7 @@ function renderAuthState() {
   }
 
   if (loggedIn) {
+    document.getElementById("userPill").title = currentUser.identityStatusLabel || "Student";
     document.getElementById("userAvatar").textContent = (currentUser.fullName || "S").charAt(0).toUpperCase();
     document.getElementById("userDisplayName").textContent = currentUser.fullName;
     document.getElementById("userDisplayRoll").textContent = currentUser.role === "ADMIN" ? "ADMIN" : currentUser.rollNo;
@@ -276,7 +291,7 @@ function setAuthMode(mode) {
   document.getElementById("registerFlow").classList.toggle("hidden", mode !== "register");
   document.getElementById("authModalTitle").textContent = mode === "login"
     ? "Sign in to CampusFind"
-    : "Create Verified Student Account";
+    : "Create Student Account";
 }
 
 function showEmailAccess(stage, id = "", email = "", delay = 30) {
@@ -369,7 +384,7 @@ async function submitEmailAccess(event) {
     renderAuthState();
     showToast(res.message, "success");
     switchTab("browse");
-    await refreshDashboard();
+    await refreshViews();
   } catch (err) {
     showToast(err.message, "error");
   } finally {
@@ -458,7 +473,7 @@ async function completeRegistration(e) {
     renderAuthState();
     showToast(res.message, "success");
     switchTab("browse");
-    await refreshDashboard();
+    await refreshViews();
   } catch (err) {
     showToast(err.message, "error");
   } finally {
@@ -491,6 +506,19 @@ async function logout() {
 }
 
 function clearSession() {
+  if (currentUser) {
+    ++activityRequest;
+    document.getElementById("searchInput").value = "";
+    for (const id of ["filterType","filterCategory","filterLocation","filterStatus"]) document.getElementById(id).value = "ALL";
+    ++itemRequest;
+    activeDetailItemId = null;
+    for (const id of ["inbox","myClaimsList","incomingClaimsList","myItemsList","profileBanner","itemsGrid","pages","detailBody","matchesList"]) {
+      document.getElementById(id).replaceChildren();
+    }
+    document.getElementById("inboxLabel").textContent = "Notifications";
+    document.querySelectorAll(".modal:not(.hidden)").forEach(el => closeModal(el.id));
+    switchTab("browse");
+  }
   currentUser = null;
   clearLegacyToken();
 }
@@ -523,11 +551,11 @@ function populateSelect(id, options, includeAll, allLabel) {
   });
 }
 
-async function loadPublicStats() {
+async function loadPublicStats(stats) {
   const status = document.getElementById("publicStatsStatus");
   status.textContent = "Loading campus activity…";
   try {
-    const s = await apiFetch("/api/stats");
+    const s = await (stats || apiFetch("/api/stats"));
     document.getElementById("landLost").textContent = s.lostOpen;
     document.getElementById("landFound").textContent = s.foundOpen;
     document.getElementById("landReturned").textContent = s.returned;
@@ -543,9 +571,10 @@ async function loadPublicStats() {
   }
 }
 
-async function refreshDashboard() {
+async function refreshDashboard(stats) {
   if (!currentUser) return;
-  const results = await Promise.allSettled([loadStats(), loadItems(), loadMatches()]);
+  // Only build the full matches list when the tab is visible.
+  const results = await Promise.allSettled([loadStats(stats), loadItems(), loadMatches()]);
   if (results.some(result => result.status === "rejected")) {
     const errors = results
       .filter(result => result.status === "rejected")
@@ -555,11 +584,11 @@ async function refreshDashboard() {
   }
 }
 
-async function loadStats() {
+async function loadStats(stats) {
   const status = document.getElementById("dashboardStatsStatus");
   status.textContent = "Loading dashboard statistics…";
   try {
-    const s = await apiFetch("/api/stats");
+    const s = await (stats || apiFetch("/api/stats"));
     document.getElementById("statLost").textContent = s.lostOpen;
     document.getElementById("statFound").textContent = s.foundOpen;
     document.getElementById("statPending").textContent = s.pendingClaims;
@@ -579,15 +608,16 @@ function switchTab(name) {
   if (name === "admin" && (!currentUser || currentUser.role !== "ADMIN")) return;
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
   document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + name));
-  if (name === "matches") loadMatches();
-  if (name === "activity") loadMyActivity();
+  if (name === "matches") loadMatches().catch(e => showToast(e.message, "error"));
+  if (name === "activity") loadMyActivity().catch(e => showToast(e.message, "error"));
   if (name === "admin") loadAdminClaims();
 }
 
 let itemRequest = 0;
-async function loadItems() {
+async function loadItems(page = 1) {
   const request = ++itemRequest;
   const params = new URLSearchParams({
+    page: String(page),
     type: document.getElementById("filterType").value,
     status: document.getElementById("filterStatus").value,
     category: document.getElementById("filterCategory").value,
@@ -595,9 +625,13 @@ async function loadItems() {
     q: document.getElementById("searchInput").value.trim()
   });
 
-  const { items } = await apiFetch(`/api/items?${params.toString()}`);
+  const { items, page: current, totalPages } = await apiFetch(`/api/items?${params.toString()}`);
   if (request !== itemRequest || !currentUser) return;
   renderItemGrid("itemsGrid", "emptyItems", items);
+  document.getElementById("pages").innerHTML = totalPages > 1 ? `
+    <button class="btn btn-ghost" data-action="page" data-page="${current-1}" ${current <= 1 ? "disabled" : ""}>Previous</button>
+    <span aria-live="polite">${current} / ${totalPages}</span>
+    <button class="btn btn-ghost" data-action="page" data-page="${current+1}" ${current >= totalPages ? "disabled" : ""}>Next</button>` : "";
 }
 
 function renderItemGrid(gridId, emptyId, items) {
@@ -644,9 +678,14 @@ function renderItemGrid(gridId, emptyId, items) {
   });
 }
 
+let matchRequest = 0;
 async function loadMatches() {
+  const request = ++matchRequest;
+  const actor = currentUser;
   const { matches } = await apiFetch("/api/matches");
+  if (!actor || actor !== currentUser || request !== matchRequest) return;
   document.getElementById("matchBadge").textContent = matches.length;
+  if (!document.querySelector("#tab-matches.active")) return;
   const list = document.getElementById("matchesList");
   const empty = document.getElementById("emptyMatches");
 
@@ -671,7 +710,7 @@ async function loadMatches() {
         <button class="btn btn-ghost btn-sm" data-action="open-item" data-id="${escapeAttr(m.foundItemId)}">View &amp; Claim</button>
       </div>
       <div class="match-score-box">
-        <div class="match-score">${m.score}% Match</div>
+        <div class="match-score">${m.score}% · ${m.score < 60 ? "Possible" : "Strong"} match</div>
         <div class="score-bar"><span style="width:${m.score}%"></span></div>
         <div class="match-reasons">${m.reasons.map(r => `<span class="reason-pill">${escapeHtml(r)}</span>`).join("")}</div>
       </div>
@@ -679,14 +718,19 @@ async function loadMatches() {
   `).join("");
 }
 
+let activityRequest = 0;
 async function loadMyActivity() {
+  const request = ++activityRequest;
+  const actor = currentUser;
+  if (!actor) return;
+  loadInbox(actor, request);
   document.getElementById("profileBanner").innerHTML = `
     <div>
       <h2>${escapeHtml(currentUser.fullName)}</h2>
       <p class="profile-meta">${escapeHtml(currentUser.rollNo)} · ${escapeHtml(currentUser.department)} · ${escapeHtml(currentUser.semester)} · ${escapeHtml(currentUser.collegeName)}</p>
     </div>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-      <span class="verified-badge-light">✓ ${escapeHtml(currentUser.identityStatus || "Student")} · ${escapeHtml(currentUser.email)}</span>
+      <span class="verified-badge-light">${escapeHtml(currentUser.identityStatusLabel || "Student")} · ${escapeHtml(currentUser.email)}</span>
       <button class="btn btn-ghost btn-sm" id="btnOpenProfile">Profile Settings</button>
     </div>
   `;
@@ -694,9 +738,10 @@ async function loadMyActivity() {
   if (profileButton) profileButton.addEventListener("click", openProfileModal);
 
   const data = await apiFetch("/api/my/activity");
+  if (request !== activityRequest || currentUser !== actor) return;
   renderItemGrid("myItemsList", null, data.myItems);
   renderClaimList("incomingClaimsList", data.incomingClaims, true);
-  renderClaimList("myClaimsList", data.myClaims, false);
+  renderClaimList("myClaimsList", data.myClaims, false, data.myItems.filter(i => i.type === "LOST" && i.status === "OPEN"));
 }
 
 let adminRequest = 0;
@@ -831,7 +876,7 @@ window.resolveAbuseReport = async function (reportId) {
   }
 };
 
-function renderClaimList(containerId, claims, canReview) {
+function renderClaimList(containerId, claims, canReview, lost = []) {
   const el = document.getElementById(containerId);
   if (!claims || claims.length === 0) {
     el.innerHTML = `<p style="color:#64748b;font-size:0.88rem;">Nothing here yet.</p>`;
@@ -847,20 +892,21 @@ function renderClaimList(containerId, claims, canReview) {
         <span class="badge ${c.status === "APPROVED" ? "badge-returned" : c.status === "REJECTED" ? "badge-rejected" : "badge-pending"}">${escapeHtml(c.statusLabel)}</span>
       </div>
       <p style="font-size:0.88rem;"><strong>Proof:</strong> ${escapeHtml(c.proofAnswer)}</p>
-      ${c.proofImagePath ? `<img src="${escapeAttr(c.proofImagePath)}" class="claim-proof-img" alt="Ownership proof" />` : ""}
+      ${claimExtras(c, lost)}
+      ${c.proofImagePath ? `<img src="${escapeAttr(c.proofImagePath)}" class="claim-proof-img" style="max-width:min(100%,220px)" alt="Ownership proof" />` : ""}
       ${(c.claimantEmail || c.claimantPhone) ? `<p style="font-size:0.8rem;color:#475569;"><strong>Contact:</strong> ${escapeHtml(c.claimantEmail)} ${escapeHtml(c.claimantPhone)}</p>` : ""}
       ${c.reviewerNote ? `<p style="font-size:0.8rem;color:#475569;"><strong>Note:</strong> ${escapeHtml(c.reviewerNote)}</p>` : ""}
-      ${canReview && c.status === "PENDING" ? `
+      ${canReview && !c.mine && c.status === "PENDING" ? `
         <div class="claim-actions">
-          <input type="text" class="input" style="max-width:220px;" id="note-${escapeAttr(c.id)}" placeholder="Optional review note..." />
+          <input type="text" class="input" style="max-width:220px;" data-note placeholder="Optional review note..." />
           <button class="btn btn-found btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="true">Approve Claim</button>
           <button class="btn btn-ghost btn-sm" data-action="request-claim-info" data-id="${escapeAttr(c.id)}">Request Info</button>
           <button class="btn btn-danger btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="false">Reject</button>
         </div>
       ` : ""}
-      ${canReview && c.status === "AWAITING_HANDOVER" ? `
+      ${canReview && !c.mine && c.status === "AWAITING_HANDOVER" ? `
         <div class="claim-actions">
-          <input type="text" class="input" style="max-width:220px;" id="handover-code-${escapeAttr(c.id)}" maxlength="6" inputmode="numeric" placeholder="6-digit handover code" />
+          <input type="text" class="input" style="max-width:220px;" data-code maxlength="6" inputmode="numeric" placeholder="6-digit handover code" />
           <button class="btn btn-found btn-sm" data-action="confirm-handover" data-id="${escapeAttr(c.id)}">Confirm Handover</button>
         </div>
       ` : ""}
@@ -882,7 +928,7 @@ function openReportModal(type, existingItem = null) {
   document.getElementById("reportModalTitle").textContent = editingItemId
     ? (isFound ? "Edit Found Item" : "Edit Lost Item")
     : (isFound ? "Report a Found Item" : "Report a Lost Item");
-  document.getElementById("reportSubtitle").textContent = `Posting as ${currentUser.fullName} (${currentUser.rollNo}) — verified student.`;
+  document.getElementById("reportSubtitle").textContent = `Posting as ${currentUser.fullName} (${currentUser.rollNo}) · ${currentUser.identityStatusLabel || "Student"}`;
   document.getElementById("reportDateLabel").textContent = isFound ? "Date Found *" : "Date Lost *";
   document.getElementById("foundOnlyFields").classList.toggle("hidden", !isFound);
   document.getElementById("lostOnlyFields").classList.toggle("hidden", isFound);
@@ -890,14 +936,16 @@ function openReportModal(type, existingItem = null) {
   document.getElementById("btnSubmitReport").textContent = editingItemId ? "Save Changes" : "Publish Report";
 
   if (existingItem) {
+    if (existingItem.imagePath) {
+      const preview = document.getElementById("reportImagePreview");
+      preview.innerHTML = `<img src="${escapeAttr(existingItem.imagePath)}" alt="Current photo">`;
+      preview.classList.remove("hidden");
+    }
     document.getElementById("reportTitle").value = existingItem.title || "";
     document.getElementById("reportCategory").value = existingItem.category || "OTHER";
     document.getElementById("reportLocation").value = existingItem.location || "OTHER";
     document.getElementById("reportLocationDetail").value = existingItem.locationDetail || "";
     document.getElementById("reportDescription").value = existingItem.description || "";
-    document.getElementById("reportBrand").value = existingItem.brand || "";
-    document.getElementById("reportColor").value = existingItem.color || "";
-    document.getElementById("reportPrivateDetails").value = existingItem.privateDetails || "";
     document.getElementById("reportVerificationQuestion").value = existingItem.verificationQuestion || "";
     document.getElementById("reportPickupLocation").value = existingItem.pickupLocation || "";
     document.getElementById("reportRewardNote").value = existingItem.rewardNote || "";
@@ -933,7 +981,7 @@ async function submitReport(e) {
     });
     closeModal("reportModal");
     showToast(`${res.message} (${res.item.id})`, "success");
-    await refreshDashboard();
+    await refreshViews();
   } catch (err) {
     showToast(err.message, "error");
   } finally {
@@ -947,6 +995,7 @@ window.openDetailModal = async function (itemId) {
   proofImageDataUrl = "";
   try {
     const data = await apiFetch(`/api/items/${encodeURIComponent(itemId)}`);
+    if (!currentUser || activeDetailItemId !== itemId) return;
     renderDetailModal(data);
     openModal("detailModal");
   } catch (err) {
@@ -982,7 +1031,7 @@ function renderDetailModal(data) {
           <div class="claim-box">
             <div class="claim-box-head">
               <strong>${escapeHtml(otherTitle)} (${escapeHtml(otherId)})</strong>
-              <span class="badge badge-found">${m.score}% Match</span>
+              <span class="badge badge-found">${m.score}% · ${m.score < 60 ? "Possible" : "Strong"} match</span>
             </div>
             <div class="match-reasons" style="justify-content:flex-start;">${m.reasons.map(r => `<span class="reason-pill">${escapeHtml(r)}</span>`).join("")}</div>
             <div><button class="btn btn-ghost btn-sm" data-action="open-item" data-id="${escapeAttr(otherId)}">Open Match</button></div>
@@ -995,13 +1044,17 @@ function renderDetailModal(data) {
   let claimBlock = "";
   if (item.status === "RETURNED") {
     claimBlock = `<div class="verified-chip">✓ This item has been verified and safely returned to its owner.</div>`;
+  } else if (claims.some(c => c.mine && ["PENDING","MORE_INFO_REQUESTED","AWAITING_HANDOVER"].includes(c.status))) {
+    claimBlock = '<p class="verified-chip">Your claim is below. You can also track it in My Activity.</p>';
+  } else if (data.awaitingPickup) {
+    claimBlock = '<p class="verified-chip">Handover arranged. New claims are paused.</p>';
   } else if (!isOwner) {
     claimBlock = `
       <hr class="divider" />
       <h3 class="sub-heading">${item.type === "FOUND" ? "Claim This Item (Submit Ownership Proof)" : "Found This Item? Submit Details"}</h3>
       ${verificationBlock}
       <form id="claimForm" class="claim-box">
-        <p style="font-size:0.82rem;color:#475569;">Submitting as verified student: <b>${escapeHtml(currentUser.fullName)} (${escapeHtml(currentUser.rollNo)})</b></p>
+        <p style="font-size:0.82rem;color:#475569;">Submitting as ${escapeHtml(currentUser.identityStatusLabel || "Student")} · <b>${escapeHtml(currentUser.fullName)} (${escapeHtml(currentUser.rollNo)})</b></p>
         <div class="form-group">
           <label for="proofAnswer">Ownership Proof / Answer *</label>
           <textarea id="proofAnswer" class="input textarea" rows="3" required
@@ -1023,20 +1076,21 @@ function renderDetailModal(data) {
         <span class="badge ${c.status === "APPROVED" ? "badge-returned" : c.status === "REJECTED" ? "badge-rejected" : "badge-pending"}">${escapeHtml(c.statusLabel)}</span>
       </div>
       <p style="font-size:0.88rem;"><strong>Proof:</strong> ${escapeHtml(c.proofAnswer)}</p>
-      ${c.proofImagePath ? `<img src="${escapeAttr(c.proofImagePath)}" class="claim-proof-img" alt="Ownership proof" />` : ""}
+      ${c.proofImagePath ? `<img src="${escapeAttr(c.proofImagePath)}" class="claim-proof-img" style="max-width:min(100%,220px)" alt="Ownership proof" />` : ""}
       ${(c.claimantEmail || c.claimantPhone) ? `<p style="font-size:0.8rem;color:#475569;"><strong>Contact:</strong> ${escapeHtml(c.claimantEmail)} ${escapeHtml(c.claimantPhone)}</p>` : ""}
       ${c.reviewerNote ? `<p style="font-size:0.8rem;color:#475569;"><strong>Note:</strong> ${escapeHtml(c.reviewerNote)}</p>` : ""}
-      ${authorized && c.status === "PENDING" ? `
+      ${claimExtras(c, null)}
+      ${authorized && !c.mine && c.status === "PENDING" ? `
         <div class="claim-actions">
-          <input type="text" class="input" style="max-width:240px;" id="note-${escapeAttr(c.id)}" placeholder="Optional note..." />
+          <input type="text" class="input" style="max-width:240px;" data-note placeholder="Optional note..." />
           <button class="btn btn-found btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="true">Approve Claim</button>
           <button class="btn btn-ghost btn-sm" data-action="request-claim-info" data-id="${escapeAttr(c.id)}">Request Info</button>
           <button class="btn btn-danger btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="false">Reject</button>
         </div>
       ` : ""}
-      ${authorized && c.status === "AWAITING_HANDOVER" ? `
+      ${authorized && !c.mine && c.status === "AWAITING_HANDOVER" ? `
         <div class="claim-actions">
-          <input type="text" class="input" style="max-width:240px;" id="handover-code-${escapeAttr(c.id)}" maxlength="6" inputmode="numeric" placeholder="6-digit handover code" />
+          <input type="text" class="input" style="max-width:240px;" data-code maxlength="6" inputmode="numeric" placeholder="6-digit handover code" />
           <button class="btn btn-found btn-sm" data-action="confirm-handover" data-id="${escapeAttr(c.id)}">Confirm Handover</button>
         </div>
       ` : ""}
@@ -1099,8 +1153,7 @@ function renderDetailModal(data) {
           })
         });
         showToast(res.message, "success");
-        await refreshDashboard();
-        await openDetailModal(item.id);
+        await refreshViews();
       } catch (err) {
         showToast(err.message, "error");
       } finally {
@@ -1117,7 +1170,7 @@ function renderDetailModal(data) {
         await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, { method: "DELETE" });
         closeModal("detailModal");
         showToast("Post deleted.", "success");
-        await refreshDashboard();
+        await refreshViews();
       } catch (err) {
         showToast(err.message, "error");
       }
@@ -1148,8 +1201,8 @@ function renderDetailModal(data) {
   }
 }
 
-window.reviewClaim = async function (claimId, approve) {
-  const noteEl = document.getElementById("note-" + claimId);
+window.reviewClaim = async function (claimId, approve, box) {
+  const noteEl = box.querySelector("[data-note]");
   const note = noteEl ? noteEl.value.trim() : "";
   try {
     const action = approve ? "approve" : "reject";
@@ -1158,37 +1211,29 @@ window.reviewClaim = async function (claimId, approve) {
       body: JSON.stringify({ note })
     });
     showToast(res.message, "success");
-    await refreshDashboard();
-    if (!document.getElementById("detailModal").classList.contains("hidden") && activeDetailItemId) {
-      await openDetailModal(activeDetailItemId);
-    }
-    if (document.getElementById("tab-activity").classList.contains("active")) await loadMyActivity();
-    if (document.getElementById("tab-admin").classList.contains("active")) await loadAdminClaims();
+    await refreshViews();
   } catch (err) {
     showToast(err.message, "error");
   }
 };
 
-window.requestClaimInfo = async function (claimId) {
-  const noteEl = document.getElementById("note-" + claimId);
-  const note = noteEl ? noteEl.value.trim() : "Please provide additional ownership details.";
+window.requestClaimInfo = async function (claimId, box) {
+  const noteEl = box.querySelector("[data-note]");
+  const note = noteEl?.value.trim() || "Please provide additional ownership details.";
   try {
     await apiFetch(`/api/claims/${encodeURIComponent(claimId)}/request-info`, {
       method: "POST",
       body: JSON.stringify({ note })
     });
     showToast("Additional evidence requested.", "success");
-    await refreshDashboard();
-    if (!document.getElementById("detailModal").classList.contains("hidden") && activeDetailItemId) {
-      await openDetailModal(activeDetailItemId);
-    }
+    await refreshViews();
   } catch (err) {
     showToast(err.message, "error");
   }
 };
 
-window.confirmHandover = async function (claimId) {
-  const codeEl = document.getElementById("handover-code-" + claimId);
+window.confirmHandover = async function (claimId, box) {
+  const codeEl = box.querySelector("[data-code]");
   const code = codeEl ? codeEl.value.trim() : "";
   if (!/^\d{6}$/.test(code)) {
     showToast("Enter the 6-digit handover code.", "error");
@@ -1200,10 +1245,7 @@ window.confirmHandover = async function (claimId) {
       body: JSON.stringify({ code })
     });
     showToast(res.message, "success");
-    await refreshDashboard();
-    if (!document.getElementByById("detailModal").classList.contains("hidden") && activeDetailItemId) {
-      await openDetailModal(activeDetailItemId);
-    }
+    await refreshViews();
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -1286,3 +1328,100 @@ function escapeHtml(value) {
 }
 
 function escapeAttr(value) { return escapeHtml(value); }
+
+async function refreshViews() {
+  if (!currentUser) return;
+  const jobs = [refreshDashboard()];
+  if (document.querySelector("#tab-activity.active")) jobs.push(loadMyActivity());
+  if (document.querySelector("#tab-admin.active")) jobs.push(loadAdminClaims());
+  if (activeDetailItemId && document.querySelector("#detailModal:not(.hidden)")) {
+    jobs.push(openDetailModal(activeDetailItemId));
+  }
+  await Promise.all(jobs);
+}
+
+async function loadInbox(actor, request) {
+  const inbox = document.getElementById("inbox");
+  const label = document.getElementById("inboxLabel");
+  try {
+    const { notifications, unreadCount } = await apiFetch("/api/notifications");
+    if (request !== activityRequest || currentUser !== actor) return;
+    label.textContent = `Notifications · ${unreadCount} unread`;
+    inbox.innerHTML = unreadCount ? '<button class="btn btn-ghost btn-sm" data-action="read">Mark all as read</button>' : "";
+    if (!notifications.length) inbox.textContent = "No notifications yet.";
+    for (const n of notifications.sort((a,b) => String(b.createdAt).localeCompare(String(a.createdAt)))) {
+      const legacy = n.type === "HANDOVER" && /handover code:/i.test(n.title);
+      const row = document.createElement("div");
+      row.className = "claim-box";
+      const title = legacy ? "Claim approved" : n.title;
+      const message = legacy ? "See your claim below for the current handover status." : n.message;
+      row.innerHTML = `<strong>${n.read ? "" : "New · "}${escapeHtml(title)}</strong>
+        <p>${escapeHtml(message)}</p>
+        ${n.linkItemId ? `<button class="btn btn-sm btn-ghost" data-action="open-item" data-id="${escapeAttr(n.linkItemId)}">View report</button>` : ""}`;
+      inbox.append(row);
+    }
+  } catch (err) {
+    if (request === activityRequest) label.textContent = "Notifications unavailable · reopen My Activity to retry";
+  }
+}
+
+async function markNotificationsRead() {
+  try {
+    await apiFetch("/api/notifications/read-all", {method:"POST", body:"{}"});
+    await loadInbox(currentUser, activityRequest);
+  } catch (err) { showToast(err.message, "error"); }
+}
+
+function claimExtras(c, lost) {
+  const id = escapeAttr(c.id);
+  let html = c.additionalEvidence ? `<p><strong>Additional evidence</strong> · ${escapeHtml(c.additionalEvidence)}</p>` : "";
+  if (!c.mine) return html;
+  if (lost) html += `<button class="btn btn-sm btn-ghost" data-action="open-item" data-id="${escapeAttr(c.itemId)}">View report and contact status</button>`;
+  if (c.status === "MORE_INFO_REQUESTED") {
+    html += `<label>Additional evidence<textarea class="input" rows="3" maxlength="1000" placeholder="Answer the reviewer's question"></textarea></label>
+      <label style="min-width:0">Optional replacement proof photo<input class="input" style="max-width:100%" type="file" accept="image/jpeg,image/png,image/webp,image/gif"></label>
+      <button class="btn btn-primary" data-action="reply" data-id="${id}">Send evidence</button>`;
+  } else if (c.status === "AWAITING_HANDOVER" && c.handoverCode) {
+    html += `<div class="highlight-box">Handover code <strong>${escapeHtml(c.handoverCode)}</strong>
+      Share this code only at the in-person exchange once you have checked the item.</div>`;
+  } else if (!c.linked && c.status === "APPROVED" && c.itemId.startsWith("FND") && lost?.length) {
+    html += `<label>Recovered this item? Choose your related lost report.
+      <select class="input"><option value="">Select a report</option>
+        ${lost.map(i => `<option value="${escapeAttr(i.id)}">${escapeHtml(i.title)} · ${escapeHtml(i.id)}</option>`).join("")}
+      </select></label>
+      <button class="btn btn-found" data-action="close-lost" data-id="${id}">Close related lost report</button>`;
+  }
+  return html;
+}
+
+async function submitEvidence(button, box, id) {
+  const evidence = box.querySelector("textarea").value.trim();
+  if (!evidence) return showToast("Please describe your evidence.", "error");
+  button.disabled = true;
+  try {
+    const photo = box.querySelector('input[type="file"]').files[0];
+    const proofImageDataUrl = photo ? await readFileAsDataUrl(photo) : "";
+    await apiFetch(`/api/claims/${encodeURIComponent(id)}/add-evidence`, {
+      method:"POST", body:JSON.stringify({ evidence, proofImageDataUrl })
+    });
+    showToast("Evidence sent for review.", "success");
+    await refreshViews();
+  } catch (err) { showToast(err.message, "error"); }
+  finally { button.disabled = false; }
+}
+
+async function closeRecovered(button, box, id) {
+  const select = box.querySelector("select");
+  const lostId = select.value;
+  if (!lostId) return showToast("Select your lost report first.", "error");
+  if (!confirm("Mark " + select.selectedOptions[0].text + " as returned? Only close the matching report.")) return;
+  button.disabled = true;
+  try {
+    await apiFetch(`/api/claims/${encodeURIComponent(id)}/close-lost`, {
+      method:"POST", body:JSON.stringify({lostId})
+    });
+    showToast("Lost report closed.", "success");
+    await refreshViews();
+  } catch (err) { showToast(err.message, "error"); }
+  finally { button.disabled = false; }
+}
