@@ -205,6 +205,10 @@ async function apiFetch(url, options = {}) {
     }
     const error = new Error(data.error || `Request failed (${res.status})`);
     error.status = res.status;
+    if (res.status === 409 && data.duplicateId) {
+      error.duplicateId = data.duplicateId;
+      error.exact = data.exact;
+    }
     throw error;
   }
   return data;
@@ -1250,6 +1254,7 @@ function renderClaimList(containerId, claims, canReview, lost = []) {
 // ---------- Report Modal ----------
 function openReportModal(type, existingItem = null) {
   document.getElementById("reportForm").reset();
+  document.getElementById("duplicateNotice").classList.add("hidden");
   document.getElementById("reportExtras").open = !!existingItem;
   reportImageDataUrl = "";
   editingItemId = existingItem ? existingItem.id : null;
@@ -1296,9 +1301,15 @@ function openReportModal(type, existingItem = null) {
 async function submitReport(e) {
   e.preventDefault();
   const btn = document.getElementById("btnSubmitReport");
+  if (btn.disabled) return;
+  const notice = document.getElementById("duplicateNotice");
+  const different = document.getElementById("differentItem");
+  const distinctFrom = different.dataset.confirmed;
+  notice.classList.add("hidden");
   btn.disabled = true;
   try {
     const payload = {
+      distinctFrom: distinctFrom || "",
       type: document.getElementById("reportType").value,
       title: document.getElementById("reportTitle").value.trim(),
       category: document.getElementById("reportCategory").value,
@@ -1326,7 +1337,24 @@ async function submitReport(e) {
     showToast(`${res.message} (${res.item.id})`, "success");
     await refreshViews();
   } catch (err) {
-    showToast(err.message, "error");
+    if (err.duplicateId) {
+      const earlier = document.getElementById("openDuplicate");
+      document.getElementById("duplicateText").textContent = err.message + " Report " + err.duplicateId;
+      earlier.onclick = () => {
+        closeModal("reportModal");
+        openDetailModal(err.duplicateId);
+      };
+      different.classList.toggle("hidden", err.exact);
+      different.onclick = () => {
+        const form = document.getElementById("reportForm");
+        different.dataset.confirmed = err.duplicateId;
+        try { form.requestSubmit(); }
+        finally { delete different.dataset.confirmed; }
+      };
+      document.getElementById("reportForm").oninput = () => notice.classList.add("hidden");
+      notice.classList.remove("hidden");
+      earlier.focus();
+    } else showToast(err.message, "error");
   } finally {
     btn.disabled = false;
   }
