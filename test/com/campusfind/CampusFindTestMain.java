@@ -1,6 +1,14 @@
 package com.campusfind;
 
 import com.campusfind.model.LostItem;
+import com.campusfind.model.User;
+import com.campusfind.repository.FileUserRepository;
+import com.campusfind.repository.FileNotificationRepository;
+import com.campusfind.service.NotificationService;
+import com.campusfind.service.EmailService;
+import com.campusfind.service.ItemService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import com.campusfind.model.FoundItem;
 import com.campusfind.model.ItemCategory;
 import com.campusfind.model.CampusLocation;
@@ -33,6 +41,7 @@ public class CampusFindTestMain {
     public static void main(String[] args) throws Exception {
         testPasswordHashing();
         testMatchingAlgorithm();
+        testAlertsAndDuplicates();
         testJsonRoundTrip();
         testImageContentValidation();
         testPostgresUrlNormalization();
@@ -46,6 +55,72 @@ public class CampusFindTestMain {
         check(hash.startsWith("pbkdf2$"), "new password hashes must use PBKDF2");
         check(SecurityUtil.verify("student123", salt, hash), "correct password must verify");
         check(!SecurityUtil.verify("wrong-password", salt, hash), "wrong password must be rejected");
+    }
+
+    private static void testAlertsAndDuplicates() throws Exception {
+        Path dir = Files.createTempDirectory("campusfind-alert-test");
+        var users = new FileUserRepository(dir.resolve("users.json"));
+        var reports = new FileItemRepository(dir.resolve("items.json"));
+        var inbox = new LinkedBlockingQueue<String>();
+        EmailService mail = new EmailService() {
+            public boolean isLiveEmailEnabled() { return true; }
+            public void sendOtpEmail(String to, String code, int ttl, String purpose) { throw new AssertionError(); }
+            public void sendNotificationEmail(String to, String subject, String body) {
+                if (subject.contains("Outage")) throw new IllegalStateException("offline");
+                inbox.add(to + " " + subject + " " + body);
+            }
+        };
+        var alerts = new NotificationService(new FileNotificationRepository(dir.resolve("alerts.json")),
+                users, mail, "https://campus.example.org");
+        var items = new ItemService(reports, new LocalStorageService(dir.resolve("photos")),
+                new MatchingService(reports), alerts);
+        for (String id : new String[]{"alice","bob","unconfirmed"}) {
+            User u = new User();
+            u.setId(id);
+            u.setEmail(id + "@example.org");
+            u.setEmailVerified(!id.equals("unconfirmed"));
+            users.save(u);
+        }
+        User alice = users.findById("alice").orElseThrow(), bob = users.findById("bob").orElseThrow();
+        alerts.notifyDecision("unconfirmed", "Pending", "No email");
+        alerts.notifyDecision("alice", "Outage", "In-app only");
+        alerts.notifyDecision("alice", "College ID Needs Attention", "Photo blurred");
+        String decision = inbox.poll(3, TimeUnit.SECONDS);
+        check(decision != null && decision.startsWith("alice@") && decision.contains("Photo blurred"),
+                "verified addresses only and delivery recovers after failure");
+        check(alerts.getForUser("alice").size() == 2, "email outage preserves both alerts");
+
+        Map<String,Object> body = new java.util.HashMap<>(Map.of("title","Black Dell laptop",
+                "description","Dell computer with a sticker", "category","ELECTRONICS",
+                "location","LIBRARY", "type","LOST", "privateDetails","private-mark"));
+        var lost = items.createItem(body, alice);
+        body.put("title", "BLACK   Dell laptop!");
+        body.put("imageDataUrl","invalid photo must not be processed");
+        try {
+            items.createItem(body, alice);
+            throw new AssertionError("Duplicate accepted");
+        } catch (ItemService.DuplicateReport duplicate) {
+            check(duplicate.exact && duplicate.reportId.equals(lost.getId()), "normalized duplicate before upload");
+        }
+        body.remove("imageDataUrl");
+        body.put("type", "FOUND");
+        body.put("title", "Black Dell charger");
+        var found = items.createItem(body, bob);
+        items.updateItem(found.getId(), Map.of("title","Black Dell laptop"), bob);
+        items.updateItem(found.getId(), Map.of("description","Black Dell laptop with sticker"), bob);
+        String first = inbox.poll(3,TimeUnit.SECONDS), second = inbox.poll(3,TimeUnit.SECONDS);
+        check(first != null && first.startsWith("alice@") && first.contains(lost.getId())
+                && !first.contains("private-mark") && !first.contains("bob@"), "lost reporter email privacy");
+        check(second != null && second.startsWith("bob@") && second.contains(found.getId()),
+                "finder receives match after edit");
+        alerts.notifyDecision("alice", "End of test", "Done");
+        check(inbox.poll(3,TimeUnit.SECONDS).contains("End of test"), "no repeated match on unchanged pair");
+        body.put("type", "LOST");
+        items.createItem(body, bob);
+        check(reports.findAll().size() == 3, "other students can report similar items");
+        lost.setStatus(com.campusfind.model.ItemStatus.RETURNED);
+        items.createItem(body, alice);
+        check(reports.findAll().size() == 4, "previously returned items can be reported again");
     }
 
     private static void testMatchingAlgorithm() throws Exception {
