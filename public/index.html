@@ -398,15 +398,15 @@
     <section id="tab-users" role="tabpanel" class="tab-panel" aria-labelledby="tabBtnUsers">
       <div class="section-intro">
         <h2>User management</h2>
-        <p>Only you, the Super Admin, can verify students and change admin access. Select a person to review their details.</p>
+        <p>Only you, the Super Admin, can verify students and change admin access. Search by name, email, roll number or department. Select a person to review their details.</p>
       </div>
       <div class="panel-box directory">
         <div class="directory-tools">
-          <input type="search" class="input" id="accountSearch" aria-label="Search users by name, email, roll number or department" placeholder="Search name, email, roll or department" />
+          <input type="search" class="input" id="accountSearch" aria-label="Search users by name, email, roll number or department" placeholder="Search users…" />
           <select id="accountFilter" class="input" aria-label="Filter users">
             <option value="ALL">All users</option>
             <option value="PENDING_REVIEW">Pending review</option>
-            <option value="MISSING">Unverified · missing ID or roll</option>
+            <option value="MISSING">Missing ID or roll</option>
             <option value="VERIFIED">Verified students</option>
             <option value="REJECTED">Rejected</option>
             <option value="ADMIN">Admins</option>
@@ -523,7 +523,7 @@
               <input type="text" id="regFullName" class="input" required placeholder="e.g., Ayush Kumar" />
             </div>
             <div class="form-group">
-              <label for="regRollNo">Registration / Roll No. *</label>
+              <label for="regRollNo">Registration or roll number</label>
               <input type="text" id="regRollNo" class="input" required placeholder="e.g., 23CS042" />
               <label class="roll-check"><input type="checkbox" id="regPending" /> My number hasn’t been issued yet</label>
             </div>
@@ -567,7 +567,7 @@
           </div>
 
           <div class="form-group">
-            <label for="regIdCard">College ID photo (optional, up to 5 MB)</label>
+            <label for="regIdCard">College ID photo (optional, up to 5 MB). If unavailable, ask the Super Admin for manual review.</label>
             <input type="file" id="regIdCard" class="input" accept="image/jpeg,image/png,image/webp,image/gif" />
           </div>
 
