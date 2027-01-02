@@ -79,7 +79,42 @@ public class CampusFindTestMain {
                 .findFirst()
                 .orElseThrow()
                 .getScore();
-        check(score >= 60, "matching lost and found reports should produce a strong score");
+        check(score >= 70, "matching lost and found reports should produce a strong score");
+        lost.setCategory(ItemCategory.ELECTRONICS);
+        found.setCategory(ItemCategory.ELECTRONICS);
+        lost.setTitle("Black Dell laptop");
+        found.setTitle("Black Dell laptop charger");
+        lost.setDescription("Black Dell device on library desk");
+        found.setDescription(lost.getDescription());
+        check(matching.findTopMatches(0).isEmpty(), "same brand, colour, place and category cannot override item type");
+        found.setTitle("Earbuds");
+        found.setLocation(CampusLocation.OTHER);
+        found.setDescription("");
+        check(matching.findMatchesForItem(lost).isEmpty(), "electronics alone is insufficient");
+        found.setTitle("Laptop");
+        check(matching.findTopMatches(0).isEmpty(), "type and category alone are insufficient");
+        found.setTitle("Black laptop");
+        check(matching.findTopMatches(0).size()==1, "type, colour and category qualify");
+        FoundItem stronger = new FoundItem();
+        stronger.setId("FND-STRONG");
+        stronger.setTitle("Black Dell laptop");
+        stronger.setCategory(ItemCategory.ELECTRONICS);
+        stronger.setLocation(CampusLocation.LIBRARY);
+        stronger.setDescription("Dell computer");
+        stronger.setCreatedAt(Instant.now().toString());
+        repo.save(stronger);
+        var winners = matching.findTopMatches(0);
+        check(winners.size()==1 && winners.getFirst().toMap().get("foundItemId").equals(stronger.getId()),
+                "only the strongest qualifying pair is shown");
+        check(matching.findMatchesForItem(found).isEmpty() && matching.findMatchesForItem(stronger).size()==1,
+                "detail and overview agree");
+        stronger.setTitle("Red Dell laptop");
+        check(matching.findMatchesForItem(stronger).isEmpty(), "conflicting colours");
+        stronger.setTitle("Black Dell laptop A123");
+        lost.setTitle("Black Dell laptop A345");
+        check(matching.findMatchesForItem(stronger).isEmpty(), "conflicting model numbers");
+        lost.setStatus(com.campusfind.model.ItemStatus.RETURNED);
+        check(matching.findTopMatches(0).isEmpty(), "returned reports are excluded");
     }
 
     private static void testJsonRoundTrip() {

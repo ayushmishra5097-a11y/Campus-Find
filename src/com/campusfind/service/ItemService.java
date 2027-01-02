@@ -9,7 +9,6 @@ import com.campusfind.model.Item;
 import com.campusfind.model.ItemCategory;
 import com.campusfind.model.ItemStatus;
 import com.campusfind.model.LostItem;
-import com.campusfind.model.MatchSuggestion;
 import com.campusfind.model.User;
 import com.campusfind.repository.FileItemRepository;
 import com.campusfind.util.SimpleJson;
@@ -106,18 +105,7 @@ public class ItemService {
 
         Item saved = itemRepo.save(item);
 
-        // Notify student if a strong automatic match already exists!
-        List<MatchSuggestion> matches = matchingService.findMatchesForItem(saved);
-        if (!matches.isEmpty() && matches.get(0).getScore() >= 60) {
-            notificationService.notifyUser(
-                    currentUser.getId(),
-                    "MATCH",
-                    "Possible Match Found (" + matches.get(0).getScore() + "%)",
-                    "We found a strong match for '" + saved.getTitle() + "'. Open the item to review.",
-                    saved.getId()
-            );
-        }
-
+        matchingService.notifyMatch(saved, notificationService);
         return saved;
     }
 

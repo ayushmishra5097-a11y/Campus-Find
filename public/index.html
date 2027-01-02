@@ -81,7 +81,7 @@
             "name": "How does CampusFind match lost and found items?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Our Core Java MatchingService automatically scores every Lost and Found pair based on matching category, campus location, and shared keywords."
+              "text": "Each report can have one top suggestion. The item type and at least two supporting details must agree."
             }
           }
         ]
@@ -233,7 +233,7 @@
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
             </div>
             <h3>Automatic Smart Matching</h3>
-            <p>See similar reports based on the item, place and words used to describe it.</p>
+            <p>See the strongest match for each report and the details that agree. Both reporters get a notification.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon fi-green">
@@ -257,6 +257,10 @@
           <p>After registration, you can browse and report items. Upload your college ID during signup or in My Activity under Profile Settings. If you lost your ID or registration is pending, ask the Super Admin to verify you in person. Both students need approval before a handover.</p>
         </details>
         <details class="faq-item">
+          <summary>What if my college ID is rejected?</summary>
+          <p>Open My activity to see the reason. Choose Upload a new ID, select a clear photo showing the full card, then save your profile. An admin can review the new upload.</p>
+        </details>
+        <details class="faq-item">
           <summary>How does ownership proof work?</summary>
           <p>When someone reports a Found item, they add a verification question (such as a sticker, wallpaper, or initials). Only verified students who submit matching proof — and optionally a bill or photo — are approved to collect the item.</p>
         </details>
@@ -277,7 +281,7 @@
       <button class="tab" data-tab="matches" role="tab" aria-selected="false" aria-controls="tab-matches"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 2v6m-3-3h6"/></svg>
         Matches <span class="tab-badge" id="matchBadge">0</span>
       </button>
-      <button class="tab" data-tab="activity" role="tab" aria-selected="false" aria-controls="tab-activity"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 2-6L3 9m0-6v6h6m3-2v6l4 2"/></svg>My activity</button>
+      <button class="tab" data-tab="activity" role="tab" aria-selected="false" aria-controls="tab-activity"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 2-6L3 9m0-6v6h6m3-2v6l4 2"/></svg>My activity<span class="tab-badge hidden" aria-label="ID needs attention" id="idAlert">!</span></button>
       <button class="tab hidden" id="tabBtnAdmin" data-tab="admin" role="tab" aria-selected="false" aria-controls="tab-admin"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l9 4v5q-1 8-9 11-8-3-9-11V6zM8 12l3 3 5-6"/></svg>Admin review</button>
       <button class="tab hidden" id="tabBtnUsers" data-tab="users" role="tab" aria-selected="false" aria-controls="tab-users">
         <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2q0-5 7-5t7 5v2M16 4q7 4 0 8m2 3q4 1 4 6"/></svg>
@@ -358,12 +362,12 @@
     <section id="tab-matches" role="tabpanel" class="tab-panel">
       <div class="section-intro">
         <h2>Possible matches</h2>
-        <p>Compare the two reports. Open the found item if it’s yours, or the lost item if you picked it up.</p>
+        <p>Each report appears once at most. The percentage shows similarity. Always check ownership before handing anything over.</p>
       </div>
       <div id="matchesList" class="matches-list"></div>
       <div id="emptyMatches" class="empty-state hidden">
         <h3>No strong matches yet</h3>
-        <p>Check back when new reports come in. We compare the category, location and description.</p>
+        <p>We look for the same kind of item and at least two other clues. Include the brand, colour, model and location in your report.</p>
       </div>
     </section>
 
@@ -456,10 +460,10 @@
     <form method="dialog" class="modal-body">
       <h2 id="reasonTitle">Confirm action</h2>
       <p id="reasonContext"></p>
-      <label class="form-group">Reason for the admin log
+      <label class="form-group"><span id="reasonLabel">Reason for the admin log</span>
         <textarea class="input" id="actionReason" rows="3" required maxlength="300" autofocus placeholder="Briefly explain your decision"></textarea>
       </label>
-      <p class="modal-subtitle">Only the Super Admin can read this reason. Leave out passwords, codes and private documents.</p>
+      <p class="modal-subtitle" id="reasonHelp">Only the Super Admin can read this reason. Leave out passwords, codes and private documents.</p>
       <div class="modal-footer">
         <button class="btn btn-ghost" formnovalidate value="cancel">Cancel</button>
         <button class="btn btn-primary" value="confirm">Confirm</button>
