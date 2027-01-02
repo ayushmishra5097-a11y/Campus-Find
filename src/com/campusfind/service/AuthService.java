@@ -523,16 +523,19 @@ public class AuthService {
     public synchronized User reviewStudentIdentity(String token, String userId, boolean approve,
                                                        String note, String reviewedId) {
         boolean owner = isOwner(requireAdmin(token));
-        if (!owner && !approve) throw new UnauthorizedException("Only the Super Admin can reject verification.");
         User student = userRepo.findById(userId)
                 .orElseThrow(() -> new ItemNotFoundException("Student not found: " + userId));
         if (student.isAdmin() || isDisabledProductionDemoAccount(student.getEmail()))
             throw new UnauthorizedException("Only student accounts can be reviewed.");
         if (!owner && (!readyForIdReview(student) || missing(reviewedId)))
-            throw new UnauthorizedException("Review the uploaded college ID first. Only the Super Admin can approve without one.");
-        if (approve && !missing(reviewedId) && !reviewedId.equals(student.getIdCardProofPath()))
+            throw new UnauthorizedException("A current college ID awaiting review is required.");
+        if (!missing(reviewedId) && !reviewedId.equals(student.getIdCardProofPath()))
             throw new CampusFindException("The ID changed. Refresh the list and review the latest upload.", 409);
         if (student.isIdentityVerified()) throw new CampusFindException("This student is already verified.", 409);
+        if (!approve && (missing(note) || note.strip().length() > 300))
+            throw new ValidationException("Tell the student what needs to be corrected in 1 to 300 characters.");
+        if (!approve && student.getIdentityStatus() == IdentityStatus.REJECTED)
+            throw new CampusFindException("Wait for a new ID upload before rejecting again.", 409);
         if (approve && !student.isEmailVerified()) throw new ValidationException("Verify the account email first.");
         if (approve && missing(student.getIdCardProofPath())) {
             if (missing(note)) throw new ValidationException("Describe how you confirmed this student’s identity.");
@@ -548,7 +551,7 @@ public class AuthService {
                 approve ? "Student status verified" : "College ID Needs Attention",
                 approve
                         ? "Your student status has been verified."
-                        : "Your college ID verification was declined. " + (note != null ? note : "Please update your ID photo in Profile."),
+                        : "Reason: " + note.strip() + "\nOpen My Activity and choose Upload a new ID to resubmit.",
                 ""
         );
         return student;
