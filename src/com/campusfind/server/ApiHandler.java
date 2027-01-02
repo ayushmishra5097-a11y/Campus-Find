@@ -218,7 +218,7 @@ public class ApiHandler implements HttpHandler {
             // ==================== MATCHES & MY REPORTS ====================
             if ("GET".equals(method) && "/api/matches".equals(path)) {
                 authService.requireUser(token);
-                List<Map<String, Object>> list = matchingService.findTopMatches(36).stream()
+                List<Map<String, Object>> list = matchingService.findTopMatches(MatchingService.MIN_SCORE).stream()
                         .map(MatchSuggestion::toMap)
                         .toList();
                 sendJson(exchange, 200, Map.of("matches", list));
@@ -302,7 +302,6 @@ public class ApiHandler implements HttpHandler {
                                 .anyMatch(c -> user.getId().equals(String.valueOf(c.get("claimantUserId")))
                                         && ("AWAITING_HANDOVER".equals(c.get("status")) || "APPROVED".equals(c.get("status"))));
                         List<Map<String, Object>> matches = matchingService.findMatchesForItem(item).stream()
-                                .filter(m -> m.getScore() > 35)
                                 .map(MatchSuggestion::toMap)
                                 .toList();
 
@@ -467,15 +466,17 @@ public class ApiHandler implements HttpHandler {
                         Map<String, Object> body = readJsonObject(exchange);
                         boolean approve = "approve".equals(parts[1]);
                         boolean owner = Boolean.TRUE.equals(authService.sessionView(admin).get("canManageUsers"));
-                        if (!owner && !approve) authService.requireOwner(token);
+                        String feedback = approve ? SimpleJson.str(body, "note") : reason(body);
+                        if (!approve && !owner && SimpleJson.str(body, "reviewedId").isBlank())
+                            throw new com.campusfind.exception.UnauthorizedException("Review an uploaded college ID first.");
                         String target = owner ? authService.accountLabel(token, parts[0]) : parts[0];
                         User updated = logged(admin, approve ? "Verified student" : "Rejected verification",
                                 target, reason(body), () -> authService.reviewStudentIdentity(
-                                        token, parts[0], approve, SimpleJson.str(body, "note"),
+                                        token, parts[0], approve, feedback,
                                         SimpleJson.str(body, "reviewedId")));
                         sendJson(exchange, 200, Map.of(
                                 "student", owner ? updated.toPublicMap() : Map.of("id", updated.getId(), "identityStatus", updated.getIdentityStatus().name()),
-                                "message", "Student verification status updated."
+                                "message", approve ? "Student verification status updated." : "ID rejected. The student has been notified."
                         ));
                         return;
                     }
