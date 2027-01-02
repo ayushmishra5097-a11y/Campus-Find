@@ -20,6 +20,7 @@ import com.campusfind.service.MatchingService;
 import com.campusfind.service.NotificationService;
 import com.campusfind.service.StorageService;
 import com.campusfind.util.SimpleJson;
+import com.campusfind.util.AdminActivityLog;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
@@ -52,6 +53,7 @@ public class ApiHandler implements HttpHandler {
     private final NotificationService notificationService;
     private final AbuseReportService abuseService;
     private final StorageService storageService;
+    private final AdminActivityLog activity;
 
     public ApiHandler(AppConfig config,
                       AuthService authService,
@@ -62,6 +64,7 @@ public class ApiHandler implements HttpHandler {
                       AbuseReportService abuseService,
                       StorageService storageService) {
         this.config = config;
+        this.activity = new AdminActivityLog(config.getDataDir());
         this.authService = authService;
         this.itemService = itemService;
         this.claimService = claimService;
@@ -322,7 +325,8 @@ public class ApiHandler implements HttpHandler {
                     }
                     if ("PUT".equals(method)) {
                         Map<String, Object> body = readJsonObject(exchange);
-                        Item updated = itemService.updateItem(itemId, body, user);
+                        Item updated = logged(user, "Edited report", itemId, reason(body),
+                                () -> itemService.updateItem(itemId, body, user));
                         sendJson(exchange, 200, Map.of(
                                 "item", updated.toPublicMap(true),
                                 "message", "Report updated successfully."
@@ -330,7 +334,11 @@ public class ApiHandler implements HttpHandler {
                         return;
                     }
                     if ("DELETE".equals(method)) {
-                        itemService.deleteItem(itemId, user);
+                        String reason = user.isAdmin() ? reason(readJsonObject(exchange)) : "";
+                        logged(user, "Deleted report", itemId, reason, () -> {
+                            itemService.deleteItem(itemId, user);
+                            return null;
+                        });
                         sendJson(exchange, 200, Map.of("message", "Item deleted successfully."));
                         return;
                     }
@@ -380,7 +388,8 @@ public class ApiHandler implements HttpHandler {
                         return;
                     }
                     if ("confirm-handover".equals(action)) {
-                        Claim updated = claimService.confirmHandover(claimId, user, SimpleJson.str(body, "code"));
+                        Claim updated = logged(user, "Confirmed handover", claimId, "In-person return with handover code check",
+                                () -> claimService.confirmHandover(claimId, user, SimpleJson.str(body, "code")));
                         sendJson(exchange, 200, Map.of(
                                 "claim", claimView(updated, user),
                                 "message", "Handover confirmed! Item is now marked as RETURNED."
@@ -388,7 +397,13 @@ public class ApiHandler implements HttpHandler {
                         return;
                     }
                     if ("approve".equals(action) || "reject".equals(action) || "request-info".equals(action)) {
-                        Claim updated = claimService.reviewClaim(claimId, user, action, SimpleJson.str(body, "note"));
+                        String label = switch (action) {
+                            case "approve" -> "Approved claim";
+                            case "reject" -> "Rejected claim";
+                            default -> "Requested more information";
+                        };
+                        Claim updated = logged(user, label, claimId, reason(body),
+                                () -> claimService.reviewClaim(claimId, user, action, SimpleJson.str(body, "note")));
                         String msg = switch (action) {
                             case "approve" -> "Proof approved! Share handover confirmation when the owner picks up the item.";
                             case "request-info" -> "Requested additional evidence from the claimant.";
@@ -403,6 +418,11 @@ public class ApiHandler implements HttpHandler {
             // ==================== ADMIN ENDPOINTS ====================
             if (path.startsWith("/api/admin/")) {
                 User admin = authService.requireAdmin(token);
+                if ("GET".equals(method) && "/api/admin/activity".equals(path)) {
+                    authService.requireOwner(token);
+                    sendJson(exchange, 200, activity.page(parseIntOr(query.get("page"), 1), query.getOrDefault("q","")));
+                    return;
+                }
                 if ("GET".equals(method) && "/api/admin/claims".equals(path)) {
                     List<Map<String, Object>> list = claimService.getAllClaims().stream()
                             .map(c -> claimView(c, admin))
@@ -417,7 +437,18 @@ public class ApiHandler implements HttpHandler {
                 }
                 if ("POST".equals(method) && "/api/admin/access".equals(path)) {
                     Map<String,Object> body = readJsonObject(exchange);
-                    authService.changeAdminAccess(token, SimpleJson.str(body,"userId"), SimpleJson.str(body,"action"));
+                    String id = SimpleJson.str(body,"userId");
+                    String target = authService.accountLabel(token, id);
+                    String action = SimpleJson.str(body,"action");
+                    String label = switch (action) {
+                        case "grant" -> "Granted admin access";
+                        case "revoke" -> "Removed admin access";
+                        default -> throw new IllegalArgumentException("Unknown role action.");
+                    };
+                    logged(admin, label, target, reason(body), () -> {
+                        authService.changeAdminAccess(token, id, action);
+                        return null;
+                    });
                     sendJson(exchange, 200, Map.of("message", "Access updated. The user must sign in again."));
                     return;
                 }
@@ -425,11 +456,11 @@ public class ApiHandler implements HttpHandler {
                     String[] parts = path.substring("/api/admin/students/".length()).split("/");
                     if (parts.length == 2 && ("approve".equals(parts[1]) || "reject".equals(parts[1]))) {
                         Map<String, Object> body = readJsonObject(exchange);
-                        User updated = authService.reviewStudentIdentity(
-                                token, parts[0],
-                                "approve".equals(parts[1]),
-                                SimpleJson.str(body, "note")
-                        );
+                        boolean approve = "approve".equals(parts[1]);
+                        String target = authService.accountLabel(token, parts[0]);
+                        User updated = logged(admin, approve ? "Verified student" : "Rejected verification",
+                                target, reason(body), () -> authService.reviewStudentIdentity(
+                                        token, parts[0], approve, SimpleJson.str(body, "note")));
                         sendJson(exchange, 200, Map.of(
                                 "student", updated.toPublicMap(),
                                 "message", "Student verification status updated."
@@ -448,7 +479,10 @@ public class ApiHandler implements HttpHandler {
                     String[] parts = path.substring("/api/admin/abuse-reports/".length()).split("/");
                     if (parts.length == 2 && "status".equals(parts[1])) {
                         Map<String, Object> body = readJsonObject(exchange);
-                        AbuseReport updated = abuseService.updateStatus(parts[0], SimpleJson.str(body, "status"));
+                        String status = SimpleJson.str(body, "status");
+                        String label = "DISMISSED".equalsIgnoreCase(status) ? "Dismissed flag" : "Reviewed flag";
+                        AbuseReport updated = logged(admin, label, parts[0], reason(body),
+                                () -> abuseService.updateStatus(parts[0], status));
                         sendJson(exchange, 200, Map.of("report", updated.toMap(), "message", "Abuse report updated."));
                         return;
                     }
@@ -465,6 +499,17 @@ public class ApiHandler implements HttpHandler {
             e.printStackTrace();
             sendJson(exchange, 500, Map.of("error", "Internal server error."));
         }
+    }
+
+    private String reason(Map<String,Object> body) {
+        String reason = SimpleJson.str(body, "reason");
+        return reason.isBlank() ? SimpleJson.str(body, "note") : reason;
+    }
+
+    private <T> T logged(User actor, String action, String target, String reason, java.util.function.Supplier<T> work) {
+        if (!actor.isAdmin()) return work.get();
+        boolean owner = Boolean.TRUE.equals(authService.sessionView(actor).get("canManageUsers"));
+        return activity.perform(actor, owner, action, target, reason, work);
     }
 
     private Map<String, Object> notificationView(Notification notification) {
