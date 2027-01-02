@@ -381,10 +381,32 @@ public class AuthService {
         if (!isOwner(requireAdmin(token))) throw new UnauthorizedException("Super Admin access required.");
     }
 
-    public boolean canViewPrivateFile(User actor, String path) {
-        if (isOwner(actor) || path.equals(actor.getIdCardProofPath())) return true;
-        // Claim reviewers do not need access to other students' ID cards.
-        return !actor.isAdmin() || userRepo.findAll().stream().noneMatch(u -> path.equals(u.getIdCardProofPath()));
+    private boolean readyForIdReview(User student) {
+        return User.ROLE_STUDENT.equals(student.getRole()) && student.isEmailVerified()
+                && student.getIdentityStatus() == IdentityStatus.PENDING_REVIEW
+                && !missing(student.getIdCardProofPath())
+                && !isDisabledProductionDemoAccount(student.getEmail());
+    }
+
+    public boolean canViewId(User actor, String path) {
+        if (path.equals(actor.getIdCardProofPath())) return true;
+        if (!actor.isAdmin()) return false;
+        return userRepo.findAll().stream().anyMatch(student ->
+                path.equals(student.getIdCardProofPath()) && (isOwner(actor) || readyForIdReview(student)));
+    }
+
+    private Map<String,Object> reviewSummary(User student) {
+        Map<String,Object> row = new LinkedHashMap<>();
+        row.put("id", student.getId());
+        row.put("fullName", student.getFullName());
+        row.put("rollNo", student.getRollNo());
+        row.put("department", student.getDepartment());
+        row.put("identityStatus", student.getIdentityStatus().name());
+        if (readyForIdReview(student)) {
+            row.put("collegeName", student.getCollegeName());
+            row.put("idCardProofPath", student.getIdCardProofPath());
+        }
+        return row;
     }
 
     private static boolean missing(String value) {
@@ -397,7 +419,7 @@ public class AuthService {
 
     public synchronized Map<String,Object> managementView(String token, String search, String filter, int page) {
         boolean owner = isOwner(requireAdmin(token));
-        if (!owner && !"VERIFIED".equals(filter))
+        if (!owner && !"VERIFIED".equals(filter) && !"ID_REVIEW".equals(filter))
             throw new UnauthorizedException("Super Admin access required.");
         String term = search.trim().toLowerCase(java.util.Locale.ROOT);
         final int size = 12;
@@ -406,6 +428,7 @@ public class AuthService {
                 .filter(u -> term.isEmpty() || matches(u.getFullName(), term) || (owner && matches(u.getEmail(), term))
                         || matches(u.getRollNo(), term) || matches(u.getDepartment(), term))
                 .filter(u -> switch (filter) {
+                    case "ID_REVIEW" -> readyForIdReview(u);
                     case "ALL" -> true;
                     case "ADMIN" -> u.isAdmin();
                     case "MISSING" -> !u.isAdmin() && !u.isIdentityVerified()
@@ -416,11 +439,7 @@ public class AuthService {
         int pages = Math.max(1, (accounts.size() + size - 1) / size);
         int current = Math.min(pages, Math.max(1, page));
         var rows = accounts.stream().skip((long)(current - 1) * size).limit(size)
-                .map(u -> owner ? u.toPublicMap() : Map.<String,Object>of(
-                        "id", u.getId(), "fullName", java.util.Objects.toString(u.getFullName(), ""),
-                        "rollNo", java.util.Objects.toString(u.getRollNo(), ""),
-                        "department", java.util.Objects.toString(u.getDepartment(), ""),
-                        "identityStatus", "VERIFIED")).toList();
+                .map(u -> owner ? u.toPublicMap() : reviewSummary(u)).toList();
         return Map.of("students", rows, "canManageAdmins", owner, "page", current,
                 "totalPages", pages, "total", accounts.size());
     }
@@ -493,7 +512,7 @@ public class AuthService {
         if (student.getIdentityStatus() != IdentityStatus.VERIFIED)
             throw new CampusFindException("This student is no longer verified. Refresh the list.", 409);
 
-        String message = "Your student verification is pending a new review by the Super Admin. "
+        String message = "Your student verification is pending a new review. "
                 + "Your reports are saved. Claims and handovers are paused until approval.";
         student.setIdentityStatus(IdentityStatus.PENDING_REVIEW);
         student.setIdentityNote(message);
@@ -501,15 +520,21 @@ public class AuthService {
         notificationService.notifyUser(userId, "VERIFICATION", "Student verification reset", message, "");
     }
 
-    public synchronized User reviewStudentIdentity(String token, String userId, boolean approve, String note) {
-        requireOwner(token);
+    public synchronized User reviewStudentIdentity(String token, String userId, boolean approve,
+                                                       String note, String reviewedId) {
+        boolean owner = isOwner(requireAdmin(token));
+        if (!owner && !approve) throw new UnauthorizedException("Only the Super Admin can reject verification.");
         User student = userRepo.findById(userId)
                 .orElseThrow(() -> new ItemNotFoundException("Student not found: " + userId));
         if (student.isAdmin() || isDisabledProductionDemoAccount(student.getEmail()))
             throw new UnauthorizedException("Only student accounts can be reviewed.");
+        if (!owner && (!readyForIdReview(student) || missing(reviewedId)))
+            throw new UnauthorizedException("Review the uploaded college ID first. Only the Super Admin can approve without one.");
+        if (approve && !missing(reviewedId) && !reviewedId.equals(student.getIdCardProofPath()))
+            throw new CampusFindException("The ID changed. Refresh the list and review the latest upload.", 409);
         if (student.isIdentityVerified()) throw new CampusFindException("This student is already verified.", 409);
         if (approve && !student.isEmailVerified()) throw new ValidationException("Verify the account email first.");
-        if (approve && (missing(student.getIdCardProofPath()) || missing(student.getRollNo()))) {
+        if (approve && missing(student.getIdCardProofPath())) {
             if (missing(note)) throw new ValidationException("Describe how you confirmed this student’s identity.");
             note = "Manual verification by Super Admin: " + note.trim();
         }
@@ -522,7 +547,7 @@ public class AuthService {
                 "VERIFICATION",
                 approve ? "Student status verified" : "College ID Needs Attention",
                 approve
-                        ? "The Super Admin verified your student status."
+                        ? "Your student status has been verified."
                         : "Your college ID verification was declined. " + (note != null ? note : "Please update your ID photo in Profile."),
                 ""
         );

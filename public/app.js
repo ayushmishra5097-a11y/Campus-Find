@@ -244,13 +244,15 @@ function renderAuthState() {
   document.getElementById("tabBtnUsers").classList.toggle("hidden", !isAdmin);
   const limited = isAdmin && !currentUser.canManageUsers;
   const filter = directoryControl("accountFilter");
-  filter.disabled = limited;
-  if (limited) filter.value = "VERIFIED";
+  for (const option of filter.options) {
+    option.disabled = option.hidden = limited && !["ID_REVIEW", "VERIFIED"].includes(option.value);
+  }
+  if (limited && filter.selectedOptions[0]?.disabled) filter.value = "ID_REVIEW";
   directoryControl("accountSearch").setAttribute("aria-label", limited
     ? "Search by name, roll number or department" : "Search name, email, roll number or department");
-  document.querySelector("#tab-users h2").textContent = limited ? "Verified students" : "User management";
+  document.querySelector("#tab-users h2").textContent = limited ? "Student verification" : "User management";
   document.querySelector("#tab-users .section-intro p").textContent = limited
-    ? "Search by name, roll number or department. You can undo a mistaken verification. Only the Super Admin can approve students or change admin roles."
+    ? "Open a student to check their college ID. Choose Verified students to undo a mistake. Only the Super Admin can approve without an ID or change admin roles."
     : "Search by name, email, roll number or department. Select a person to review verification and admin access.";
   document.getElementById("tabBtnLog").classList.toggle("hidden", !currentUser?.canManageUsers);
   if (!currentUser?.canManageUsers) {
@@ -848,7 +850,7 @@ async function loadMyActivity() {
       <h2>${escapeHtml(currentUser.fullName)}</h2>
       ${verified ? "" : `<p>${currentUser.identityStatus === "REJECTED"
         ? "Upload a new college ID in Profile Settings for another review."
-        : currentUser.idCardProofPath ? "College ID submitted. Waiting for Super Admin approval."
+        : currentUser.idCardProofPath ? "College ID submitted. Waiting for an admin to review it."
         : "Upload your ID in Profile Settings or ask the Super Admin for an in-person check if it’s unavailable."}</p>
         <p>You can browse and report items. Claims and handovers require approval.</p>`}
       <p class="profile-meta">${escapeHtml(currentUser.rollNo || "Roll pending")} · ${escapeHtml(currentUser.department)} · ${escapeHtml(currentUser.semester)} · ${escapeHtml(currentUser.collegeName)}</p>
@@ -974,13 +976,39 @@ function bindDirectory() {
   filter.addEventListener("change", () => loadDirectory(1));
   directoryControl("resetUsers").onclick = () => {
     search.value = "";
-    filter.value = currentUser?.canManageUsers ? "ALL" : "VERIFIED";
+    filter.value = currentUser?.canManageUsers ? "ALL" : "ID_REVIEW";
     loadDirectory(1);
   };
   directoryControl("usersPrev").onclick = () => loadDirectory(directoryPage - 1);
   directoryControl("usersNext").onclick = () => loadDirectory(directoryPage + 1);
   directoryControl("usersPage").onchange = event => loadDirectory(Number(event.target.value));
-  directoryControl("adminStudentsList").addEventListener("click", async event => {
+  const list = directoryControl("adminStudentsList");
+  list.addEventListener("toggle", event => {
+    const row = event.target;
+    const image = row.querySelector("img[data-card]");
+    if (!row.open || !image || image.hasAttribute("src")) return;
+    const status = row.querySelector("[role=status]");
+    image.onload = () => {
+      status.textContent = "If the ID doesn’t match, leave this account pending for the Super Admin.";
+      row.querySelector("[data-verify-id]").disabled = false;
+    };
+    image.onerror = () => {
+      status.textContent = "ID unavailable. Refresh the list before reviewing this student.";
+    };
+    image.src = image.dataset.card;
+  }, true);
+  list.addEventListener("click", async event => {
+    const verify = event.target.closest("[data-verify-id]");
+    if (verify && !verify.disabled) {
+      const row = verify.closest("details");
+      const name = row.querySelector("strong").textContent;
+      const reviewedId = row.querySelector("img[data-card]").dataset.card;
+      const reason = await askReason("Verify student", `Confirm that the uploaded college ID belongs to ${name}. Do not copy the ID number into the log.`);
+      if (reason && verify.isConnected) {
+        updateAccount(verify, `/api/admin/students/${encodeURIComponent(verify.dataset.verifyId)}/approve`, {reason, reviewedId});
+      }
+      return;
+    }
     const undo = event.target.closest("[data-unverify]");
     if (undo) {
       const row = undo.closest("details");
@@ -1010,7 +1038,7 @@ async function loadDirectory(page) {
   const request = ++directoryRequest;
   clearTimeout(directoryTimer);
   const params = new URLSearchParams({page, q:directoryControl("accountSearch").value.trim(),
-    filter:currentUser.canManageUsers ? directoryControl("accountFilter").value : "VERIFIED"});
+    filter:directoryControl("accountFilter").value});
   const list = directoryControl("adminStudentsList");
   const count = directoryControl("userCount");
   const pages = directoryControl("usersPage");
@@ -1037,18 +1065,25 @@ async function loadDirectory(page) {
 function accountRow(s) {
   const admin = s.role === "ADMIN";
   const verified = s.identityStatus === "VERIFIED";
-  const manual = !s.idCardProofPath || !s.rollNo;
+  const manual = !s.idCardProofPath;
   const id = escapeAttr(s.id);
   const undo = !admin && verified
     ? `<button class="btn btn-danger" data-unverify="${id}">Unverify student</button>` : "";
   if (!currentUser.canManageUsers) {
+    const card = escapeAttr(s.idCardProofPath || "");
+    const review = card && !verified ? `
+      <p>${escapeHtml(s.collegeName)} · Check that the name and college match the uploaded ID.</p>
+      <a href="${card}" target="_blank" rel="noopener noreferrer">View full college ID ↗</a>
+      <img data-card="${card}" alt="Uploaded college ID" style="max-width:100%;max-height:300px;object-fit:contain" />
+      <p role="status">Loading ID…</p>
+      <button class="btn btn-found" data-verify-id="${id}" disabled>Verify student</button>` : "";
     return `<details class="account-row" name="user-review">
       <summary>
         <span class="account-name"><strong>${escapeHtml(s.fullName)}</strong><small>${escapeHtml(s.department)} · ${id}</small></span>
         <span class="account-roll">${escapeHtml(s.rollNo || "Roll pending")}</span>
-        <span class="badge badge-returned">Verified</span>
+        <span class="badge ${verified ? "badge-returned" : "badge-pending"}">${verified ? "Verified" : "Pending"}</span>
       </summary>
-      <div class="account-review">${undo}</div>
+      <div class="account-review">${review}${undo}</div>
     </details>`;
   }
   const status = admin ? "Admin" : verified ? "Verified" : s.identityStatus === "REJECTED" ? "Rejected" : "Pending";
@@ -1069,7 +1104,7 @@ function accountRow(s) {
           <input class="input" maxlength="250" id="identity-note-${id}" placeholder="${manual ? "e.g. Confirmed with the department office" : "Feedback for the student"}" />
         </label>
         <div class="claim-actions">
-          <button class="btn btn-found" data-action="review-student" data-id="${id}" data-approve="true" data-manual="${manual}" ${s.emailVerified ? "" : "disabled"}>${manual ? "Approve manually" : "Approve student"}</button>
+          <button class="btn btn-found" data-action="review-student" data-id="${id}" data-approve="true" data-reviewed-id="${escapeAttr(s.idCardProofPath || "")}" data-manual="${manual}" ${s.emailVerified ? "" : "disabled"}>${manual ? "Approve manually" : "Approve student"}</button>
           <button class="btn btn-ghost" data-action="review-student" data-id="${id}" data-approve="false">Reject</button>
         </div>` : ""}
       ${undo}
@@ -1081,7 +1116,7 @@ function accountRow(s) {
 async function updateAccount(button, url, body) {
   const actor = currentUser;
   if (actor?.role !== "ADMIN" || button.disabled) return;
-  if (!actor.canManageUsers && !button.hasAttribute("data-unverify")) return;
+  if (!actor.canManageUsers && !button.matches("[data-unverify], [data-verify-id]")) return;
   const actions = button.closest("details").querySelectorAll("button");
   const enabled = [...actions].filter(b => !b.disabled);
   enabled.forEach(b => b.disabled = true);
@@ -1132,7 +1167,7 @@ async function reviewStudentIdentity(button) {
   if (note && !confirm(question)) return;
   const reason = note || await askReason("Student verification", question);
   if (!reason) return;
-  updateAccount(button, `/api/admin/students/${encodeURIComponent(id)}/${approve ? "approve" : "reject"}`, {note, reason});
+  updateAccount(button, `/api/admin/students/${encodeURIComponent(id)}/${approve ? "approve" : "reject"}`, {note, reason, reviewedId:button.dataset.reviewedId});
 }
 
 window.resolveAbuseReport = async function (reportId) {
@@ -1326,7 +1361,7 @@ function renderDetailModal(data) {
   if (item.status === "RETURNED") {
     claimBlock = `<div class="verified-chip">✓ This item has been verified and safely returned to its owner.</div>`;
   } else if (!data.canClaim) {
-    claimBlock = `<div class="verify-step">The Super Admin needs to verify your student status before you can make or review a claim or hand over an item.
+    claimBlock = `<div class="verify-step">An admin needs to verify your student status before you can make or review a claim or hand over an item.
       <button class="btn btn-primary" id="checkIdentity">Check my verification</button></div>`;
   } else if (claims.some(c => c.mine && ["PENDING","MORE_INFO_REQUESTED","AWAITING_HANDOVER"].includes(c.status))) {
     claimBlock = '<p class="verified-chip">Your claim is below. You can also track it in My Activity.</p>';

@@ -331,9 +331,10 @@ public class ClaimService {
 
     public boolean canUserAccessPrivateFile(String filePath, User user) {
         if (user == null) return false;
-        if (user.isAdmin()) return true;
-        // Own ID card?
-        if (filePath.equals(user.getIdCardProofPath())) return true;
+        if (authService.canViewId(user, filePath)) return true;
+        if (user.isAdmin()) {
+            return claimRepo.findAll().stream().anyMatch(c -> filePath.equals(c.getProofImagePath()));
+        }
         if (!user.isIdentityVerified()) return false;
         // Claim proof image where user is claimant or item owner?
         Set<String> ownedItemIds = itemService.findByOwner(user.getId()).stream()
