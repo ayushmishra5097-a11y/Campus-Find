@@ -1061,7 +1061,7 @@ function renderDetailModal(data) {
           <strong>Posted by:</strong><span>${escapeHtml(item.reporterName)} (${escapeHtml(item.reporterRollNo)})${item.reporterDepartment ? " · " + escapeHtml(item.reporterDepartment) : ""}</span>
           <strong>Contact:</strong><span>${contactHtml}</span>
         </div>
-        ${authorized ? `<div style="margin-top:12px;display:flex;gap:8px;">
+        ${authorized ? `<div class="detail-actions">
           ${item.status !== "RETURNED" ? `<button class="btn btn-ghost btn-sm" id="btnEditItem">Edit Post</button>` : ""}
           <button class="btn btn-danger btn-sm" id="btnDeleteItem">Delete Post</button>
         </div>` : `<div style="margin-top:12px;"><button class="btn btn-danger btn-sm" id="btnReportAbuse">Report Suspicious Content</button></div>`}
