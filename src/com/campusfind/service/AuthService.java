@@ -81,7 +81,7 @@ public class AuthService {
         otpStore.values().removeIf(c -> c.expiry() <= now);
         nextSend.values().removeIf(t -> t <= now);
         while (!sendTimes.isEmpty() && sendTimes.peekFirst() <= now - 60000) sendTimes.removeFirst();
-        String key = purpose + ":" + email;
+        String key = purpose + ":" + ("signup".equals(purpose) ? registrationKey(email) : email);
         if (sendTimes.size() >= 30)
             throw new CampusFindException("Please wait a minute before requesting another code.", 429);
         long remaining = nextSend.getOrDefault(key, 0L) - now;
@@ -145,8 +145,7 @@ public class AuthService {
 
     public Map<String,Object> sendEmailOtp(String rawEmail) {
         String email = validateEmail(rawEmail);
-        if (userRepo.findByEmail(email).isPresent())
-            throw new ValidationException("Already registered. Sign in or choose Forgot password.");
+        requireUnusedInbox(email);
         return issue(email, "signup", null);
     }
 
@@ -210,9 +209,8 @@ public class AuthService {
         if (grant == null || !"registration".equals(grant.purpose()) || grant.expiry() <= System.currentTimeMillis())
             throw new ValidationException("Verify your email again.");
         String email = grant.email();
-        if (userRepo.findByEmail(email).isPresent()) {
-            throw new ValidationException("This email is already registered.");
-        }
+        // Recheck under the registration lock in case another signup just finished.
+        requireUnusedInbox(email);
 
         String password = SimpleJson.str(body, "password");
         if (password.length() < 6) {
@@ -234,18 +232,14 @@ public class AuthService {
         String idCardPath = idCardDataUrl.isEmpty() ? "" : storageService.savePrivateEvidence(idCardDataUrl);
 
         // Separate email ownership verification from college student identity verification (Audit U4)
-        boolean institutional = isInstitutionalEmail(email);
-        IdentityStatus idStatus = institutional ? IdentityStatus.VERIFIED : IdentityStatus.PENDING_REVIEW;
-
         User user = new User();
         user.setId(userRepo.nextId());
         user.setFullName(fullName);
         user.setEmail(email);
         user.setEmailVerified(true);
-        user.setIdentityStatus(idStatus);
-        user.setIdentityNote(institutional
-                ? "Auto-verified via institutional email domain."
-                : "Pending Campus Admin review of college ID details.");
+        user.setIdentityStatus(IdentityStatus.PENDING_REVIEW);
+        user.setIdentityNote(idCardPath.isBlank() ? "Upload your college ID in Profile Settings."
+                : "College ID submitted for admin review.");
         user.setRollNo(rollNo.toUpperCase());
         user.setDepartment(department);
         user.setSemester(semester);
@@ -266,10 +260,8 @@ public class AuthService {
         notificationService.notifyUser(
                 user.getId(),
                 "VERIFICATION",
-                institutional ? "Welcome — Student Identity Verified!" : "Welcome — Account Created",
-                institutional
-                        ? "Your institutional email verified your student profile automatically. You can now report and claim items."
-                        : "Your email is verified. Your college ID credentials are queued for Admin verification; you can browse and report items right away.",
+                "Welcome to CampusFind",
+                "You can browse and report items now. Claims and handovers require college ID approval. See My Activity.",
                 ""
         );
 
@@ -417,7 +409,7 @@ public class AuthService {
         if (!idCardDataUrl.isEmpty()) {
             String path = storageService.savePrivateEvidence(idCardDataUrl);
             currentUser.setIdCardProofPath(path);
-            if (currentUser.getIdentityStatus() == IdentityStatus.REJECTED) {
+            if (!currentUser.isIdentityVerified()) {
                 currentUser.setIdentityStatus(IdentityStatus.PENDING_REVIEW);
                 currentUser.setIdentityNote("Resubmitted college ID card for Admin review.");
             }
@@ -441,6 +433,8 @@ public class AuthService {
         User student = userRepo.findById(userId)
                 .orElseThrow(() -> new ItemNotFoundException("Student not found: " + userId));
         if (student.isAdmin()) throw new UnauthorizedException("Only student accounts can be reviewed.");
+        if (approve && (student.getIdCardProofPath() == null || student.getIdCardProofPath().isBlank()))
+            throw new ValidationException("A college ID photo is required before approval.");
         student.setIdentityStatus(approve ? IdentityStatus.VERIFIED : IdentityStatus.REJECTED);
         student.setIdentityNote(note != null ? note.trim() : "");
         userRepo.save(student);
@@ -461,9 +455,33 @@ public class AuthService {
         return userRepo.findAll().stream().filter(u -> !u.isAdmin() && u.isIdentityVerified()).count();
     }
 
-    public boolean isInstitutionalEmail(String email) {
-        String lower = email == null ? "" : email.toLowerCase();
-        return config.getInstitutionalDomains().stream().anyMatch(lower::endsWith);
+    public boolean isVerifiedParticipant(String userId) {
+        return userId != null && userRepo.findById(userId).map(User::isIdentityVerified).orElse(false);
+    }
+
+    // Registration only. Never use this comparison key for authentication, recovery or delivery.
+    private static String registrationKey(String address) {
+        String email = address.trim().toLowerCase(java.util.Locale.ROOT);
+        int at = email.lastIndexOf('@');
+        if (at < 0) return email;
+        String domain = email.substring(at + 1);
+        if (!domain.equals("gmail.com") && !domain.equals("googlemail.com")) return email;
+        String local = email.substring(0, at);
+        int tag = local.indexOf('+');
+        if (tag >= 0) local = local.substring(0, tag);
+        return local.replace(".", "") + "@gmail.com";
+    }
+
+    private void requireUnusedInbox(String email) {
+        String key = registrationKey(email);
+        if (key.equals("@gmail.com")) throw new ValidationException("Enter a valid Gmail address.");
+        boolean taken = userRepo.findByEmail(email).isPresent();
+        if (!taken && key.endsWith("@gmail.com")) {
+            taken = userRepo.findAll().stream().map(User::getEmail)
+                    .filter(java.util.Objects::nonNull).anyMatch(existing -> key.equals(registrationKey(existing)));
+        }
+        if (taken) throw new ValidationException(
+                "This inbox is already registered. Sign in or reset your password with your original address.");
     }
 
     private void checkRateLimit(String key) {
