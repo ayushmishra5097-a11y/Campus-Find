@@ -234,6 +234,7 @@ async function restoreSession(stats) {
 
 function renderAuthState() {
   const loggedIn = Boolean(currentUser);
+  directoryControl("idAlert").classList.toggle("hidden", currentUser?.identityStatus !== "REJECTED");
   const isAdmin = loggedIn && currentUser.role === "ADMIN";
   document.getElementById("guestNav").classList.toggle("hidden", loggedIn);
   document.getElementById("authNav").classList.toggle("hidden", !loggedIn);
@@ -827,7 +828,7 @@ async function loadMatches() {
         <button class="btn btn-ghost btn-sm" data-action="open-item" data-id="${escapeAttr(m.foundItemId)}">View &amp; Claim</button>
       </div>
       <div class="match-score-box">
-        <div class="match-score">${m.score}% · ${m.score < 60 ? "Possible" : "Strong"} match</div>
+        <div class="match-score">${m.score}% similarity</div>
         <div class="score-bar"><span style="width:${m.score}%"></span></div>
         <div class="match-reasons">${m.reasons.map(r => `<span class="reason-pill">${escapeHtml(r)}</span>`).join("")}</div>
       </div>
@@ -844,12 +845,13 @@ async function loadMyActivity() {
   const data = await apiFetch("/api/my/activity");
   if (request !== activityRequest || currentUser !== actor) return;
   Object.assign(currentUser, data.user);
+  directoryControl("idAlert").classList.toggle("hidden", currentUser.identityStatus !== "REJECTED");
   const verified = currentUser.role === "ADMIN" || currentUser.identityStatus === "VERIFIED";
   document.getElementById("profileBanner").innerHTML = `
     <div>
       <h2>${escapeHtml(currentUser.fullName)}</h2>
       ${verified ? "" : `<p>${currentUser.identityStatus === "REJECTED"
-        ? "Upload a new college ID in Profile Settings for another review."
+        ? `<strong>ID needs another photo</strong><br>${escapeHtml(currentUser.identityNote || "Please upload a clearer photo.")}`
         : currentUser.idCardProofPath ? "College ID submitted. Waiting for an admin to review it."
         : "Upload your ID in Profile Settings or ask the Super Admin for an in-person check if it’s unavailable."}</p>
         <p>You can browse and report items. Claims and handovers require approval.</p>`}
@@ -857,7 +859,7 @@ async function loadMyActivity() {
     </div>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
       <span class="verified-badge-light">${escapeHtml(currentUser.identityStatusLabel || "Student")} · ${escapeHtml(currentUser.email)}</span>
-      <button class="btn btn-ghost btn-sm" id="btnOpenProfile">Profile Settings</button>
+      <button class="btn btn-ghost btn-sm" id="btnOpenProfile">${currentUser.identityStatus === "REJECTED" ? "Upload a new ID" : "Profile Settings"}</button>
     </div>
   `;
   const profileButton = document.getElementById("btnOpenProfile");
@@ -947,12 +949,19 @@ async function loadActivityLog(page) {
 }
 
 // Keep internal reasons separate from the feedback sent to students.
-function askReason(title, context) {
+function askReason(title, context, forStudent = false, initial = "") {
   const dialog = directoryControl("reasonDialog");
   const input = directoryControl("actionReason");
   directoryControl("reasonTitle").textContent = title;
   directoryControl("reasonContext").textContent = context;
-  input.value = dialog.returnValue = "";
+  directoryControl("reasonLabel").textContent = forStudent ? "Reason for the student (required)" : "Reason for the admin log";
+  directoryControl("reasonHelp").textContent = forStudent
+    ? "The student will see this message. Explain what they should fix. Do not include ID numbers."
+    : "Only the Super Admin can read this reason. Leave out passwords, codes and private documents.";
+  input.placeholder = forStudent ? "Your name is blurry. Please upload a clear photo of the whole card." : "Briefly explain your decision";
+  dialog.querySelector('[value="confirm"]').textContent = forStudent ? "Reject and notify" : "Confirm";
+  input.value = initial;
+  dialog.returnValue = "";
   input.setCustomValidity("");
   input.oninput = () => input.setCustomValidity(input.value.trim() ? "" : "Enter a reason.");
   return new Promise(resolve => {
@@ -989,8 +998,9 @@ function bindDirectory() {
     if (!row.open || !image || image.hasAttribute("src")) return;
     const status = row.querySelector("[role=status]");
     image.onload = () => {
-      status.textContent = "If the ID doesn’t match, leave this account pending for the Super Admin.";
+      status.textContent = "If this is the wrong ID or the photo is unclear, explain what the student should change.";
       row.querySelector("[data-verify-id]").disabled = false;
+      row.querySelector("[data-reject-id]").disabled = false;
     };
     image.onerror = () => {
       status.textContent = "ID unavailable. Refresh the list before reviewing this student.";
@@ -998,6 +1008,16 @@ function bindDirectory() {
     image.src = image.dataset.card;
   }, true);
   list.addEventListener("click", async event => {
+    const reject = event.target.closest("[data-reject-id]");
+    if (reject && !reject.disabled) {
+      const row = reject.closest("details");
+      const reviewedId = row.querySelector("img[data-card]").dataset.card;
+      const reason = await askReason("Reject college ID", `What should ${row.querySelector("strong").textContent} correct?`, true);
+      if (reason && reject.isConnected) {
+        updateAccount(reject, `/api/admin/students/${encodeURIComponent(reject.dataset.rejectId)}/reject`, {reason, reviewedId});
+      }
+      return;
+    }
     const verify = event.target.closest("[data-verify-id]");
     if (verify && !verify.disabled) {
       const row = verify.closest("details");
@@ -1076,7 +1096,10 @@ function accountRow(s) {
       <a href="${card}" target="_blank" rel="noopener noreferrer">View full college ID ↗</a>
       <img data-card="${card}" alt="Uploaded college ID" style="max-width:100%;max-height:300px;object-fit:contain" />
       <p role="status">Loading ID…</p>
-      <button class="btn btn-found" data-verify-id="${id}" disabled>Verify student</button>` : "";
+      <div class="claim-actions">
+        <button class="btn btn-found" data-verify-id="${id}" disabled>Verify student</button>
+        <button class="btn btn-danger" data-reject-id="${id}" disabled>Reject ID</button>
+      </div>` : "";
     return `<details class="account-row" name="user-review">
       <summary>
         <span class="account-name"><strong>${escapeHtml(s.fullName)}</strong><small>${escapeHtml(s.department)} · ${id}</small></span>
@@ -1105,7 +1128,7 @@ function accountRow(s) {
         </label>
         <div class="claim-actions">
           <button class="btn btn-found" data-action="review-student" data-id="${id}" data-approve="true" data-reviewed-id="${escapeAttr(s.idCardProofPath || "")}" data-manual="${manual}" ${s.emailVerified ? "" : "disabled"}>${manual ? "Approve manually" : "Approve student"}</button>
-          <button class="btn btn-ghost" data-action="review-student" data-id="${id}" data-approve="false">Reject</button>
+          ${s.identityStatus === "REJECTED" ? "" : `<button class="btn btn-danger" data-action="review-student" data-id="${id}" data-reviewed-id="${escapeAttr(s.idCardProofPath || "")}" data-approve="false">Reject</button>`}
         </div>` : ""}
       ${undo}
       ${admin || s.emailVerified ? `<div class="role-action"><button class="btn btn-ghost" data-access-id="${id}" data-grant="${!admin}">${admin ? "Remove Admin" : "Make Admin"}</button></div>` : "<p>Email verification required.</p>"}
@@ -1116,7 +1139,7 @@ function accountRow(s) {
 async function updateAccount(button, url, body) {
   const actor = currentUser;
   if (actor?.role !== "ADMIN" || button.disabled) return;
-  if (!actor.canManageUsers && !button.matches("[data-unverify], [data-verify-id]")) return;
+  if (!actor.canManageUsers && !button.matches("[data-unverify], [data-verify-id], [data-reject-id]")) return;
   const actions = button.closest("details").querySelectorAll("button");
   const enabled = [...actions].filter(b => !b.disabled);
   enabled.forEach(b => b.disabled = true);
@@ -1164,9 +1187,10 @@ async function reviewStudentIdentity(button) {
   }
   const email = button.closest("details").querySelector(".account-email").textContent;
   const question = (approve ? "Verify " : "Reject verification for ") + email + "?";
-  if (note && !confirm(question)) return;
-  const reason = note || await askReason("Student verification", question);
-  if (!reason) return;
+  if (approve && note && !confirm(question)) return;
+  const reason = approve ? note || await askReason("Student verification", question)
+    : await askReason("Reject college ID", question, true, note);
+  if (!reason || !button.isConnected) return;
   updateAccount(button, `/api/admin/students/${encodeURIComponent(id)}/${approve ? "approve" : "reject"}`, {note, reason, reviewedId:button.dataset.reviewedId});
 }
 
@@ -1347,7 +1371,7 @@ function renderDetailModal(data) {
           <div class="claim-box">
             <div class="claim-box-head">
               <strong>${escapeHtml(otherTitle)} (${escapeHtml(otherId)})</strong>
-              <span class="badge badge-found">${m.score}% · ${m.score < 60 ? "Possible" : "Strong"} match</span>
+              <span class="badge badge-found">${m.score}% similarity</span>
             </div>
             <div class="match-reasons" style="justify-content:flex-start;">${m.reasons.map(r => `<span class="reason-pill">${escapeHtml(r)}</span>`).join("")}</div>
             <div><button class="btn btn-ghost btn-sm" data-action="open-item" data-id="${escapeAttr(otherId)}">Open Match</button></div>
@@ -1596,6 +1620,7 @@ function openProfileModal() {
   document.getElementById("profileIdCard").value = "";
   profileIdCardDataUrl = "";
   openModal("profileModal");
+  if (currentUser.identityStatus === "REJECTED") document.getElementById("profileIdCard").focus();
 }
 
 async function saveProfile(e) {
