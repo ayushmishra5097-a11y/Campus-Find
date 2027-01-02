@@ -181,7 +181,10 @@ public class ApiHandler implements HttpHandler {
             // ==================== PRIVATE AUTHORIZED FILES ====================
             if ("GET".equals(method) && path.startsWith("/api/files/private/")) {
                 User user = authService.requireUser(token);
-                if (!authService.canViewPrivateFile(user, path) || !claimService.canUserAccessPrivateFile(path, user)) {
+                boolean allowed = authService.canViewId(user, path) || (user.isAdmin()
+                        ? claimService.getAllClaims().stream().anyMatch(c -> path.equals(c.getProofImagePath()))
+                        : claimService.canUserAccessPrivateFile(path, user));
+                if (!allowed) {
                     sendJson(exchange, 403, Map.of("error", "You do not have permission to view this private file."));
                     return;
                 }
@@ -466,12 +469,15 @@ public class ApiHandler implements HttpHandler {
                     if (parts.length == 2 && ("approve".equals(parts[1]) || "reject".equals(parts[1]))) {
                         Map<String, Object> body = readJsonObject(exchange);
                         boolean approve = "approve".equals(parts[1]);
-                        String target = authService.accountLabel(token, parts[0]);
+                        boolean owner = Boolean.TRUE.equals(authService.sessionView(admin).get("canManageUsers"));
+                        if (!owner && !approve) authService.requireOwner(token);
+                        String target = owner ? authService.accountLabel(token, parts[0]) : parts[0];
                         User updated = logged(admin, approve ? "Verified student" : "Rejected verification",
                                 target, reason(body), () -> authService.reviewStudentIdentity(
-                                        token, parts[0], approve, SimpleJson.str(body, "note")));
+                                        token, parts[0], approve, SimpleJson.str(body, "note"),
+                                        SimpleJson.str(body, "reviewedId")));
                         sendJson(exchange, 200, Map.of(
-                                "student", updated.toPublicMap(),
+                                "student", owner ? updated.toPublicMap() : Map.of("id", updated.getId(), "identityStatus", updated.getIdentityStatus().name()),
                                 "message", "Student verification status updated."
                         ));
                         return;
