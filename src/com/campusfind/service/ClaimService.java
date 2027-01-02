@@ -33,6 +33,7 @@ import java.util.stream.Collectors;
  *  3. Finder/Admin confirms physical handover with the 6-digit code -> Claim APPROVED, Item RETURNED.
  */
 public class ClaimService {
+    private final AuthService authService;
     private final FileClaimRepository claimRepo;
     private final FileItemRepository itemRepo;
     private final ItemService itemService;
@@ -43,7 +44,8 @@ public class ClaimService {
                         FileItemRepository itemRepo,
                         ItemService itemService,
                         StorageService storageService,
-                        NotificationService notificationService) {
+                        NotificationService notificationService, AuthService authService) {
+        this.authService = authService;
         this.claimRepo = claimRepo;
         this.itemRepo = itemRepo;
         this.itemService = itemService;
@@ -51,7 +53,27 @@ public class ClaimService {
         this.notificationService = notificationService;
     }
 
+    private static void requireVerified(User user) {
+        if (!user.isIdentityVerified()) {
+            throw new UnauthorizedException("College ID approval is required. Open My Activity to check your status.");
+        }
+    }
+
+    // Check live account state, including claims created before verification was required.
+    public boolean participantsVerified(Claim claim) {
+        return authService.isVerifiedParticipant(claim.getClaimantUserId())
+                && itemRepo.findById(claim.getItemId())
+                        .map(item -> authService.isVerifiedParticipant(item.getOwnerUserId())).orElse(false);
+    }
+
+    private void requireVerifiedParticipants(Claim claim) {
+        if (!participantsVerified(claim)) {
+            throw new UnauthorizedException("The claimant and reporter must both be verified before approval or handover.");
+        }
+    }
+
     public synchronized Claim submitClaim(String itemId, Map<String, Object> body, User claimant) {
+        requireVerified(claimant);
         Item item = itemService.getById(itemId);
 
         if (claimRepo.findByItemId(itemId).stream().anyMatch(c -> c.getStatus() == ClaimStatus.AWAITING_HANDOVER)) {
@@ -110,6 +132,7 @@ public class ClaimService {
     }
 
     public synchronized Claim addMoreEvidence(String claimId, Map<String, Object> body, User claimant) {
+        requireVerified(claimant);
         Claim claim = claimRepo.findById(claimId)
                 .orElseThrow(() -> new ItemNotFoundException("Claim not found: " + claimId));
         if (!claimant.getId().equals(claim.getClaimantUserId())) {
@@ -139,10 +162,12 @@ public class ClaimService {
     }
 
     public synchronized Claim reviewClaim(String claimId, User reviewer, String action, String note) {
+        requireVerified(reviewer);
         Claim claim = claimRepo.findById(claimId)
                 .orElseThrow(() -> new ItemNotFoundException("Claim not found: " + claimId));
         Item item = itemService.getById(claim.getItemId());
         itemService.verifyAuthorized(item, reviewer);
+        if ("approve".equalsIgnoreCase(action)) requireVerifiedParticipants(claim);
 
         if (reviewer.getId().equals(claim.getClaimantUserId())) {
             throw new UnauthorizedException("A different reviewer must review your claim.");
@@ -208,10 +233,12 @@ public class ClaimService {
      * at physical pickup. Only now is the item marked RETURNED!
      */
     public synchronized Claim confirmHandover(String claimId, User confirmer, String code) {
+        requireVerified(confirmer);
         Claim claim = claimRepo.findById(claimId)
                 .orElseThrow(() -> new ItemNotFoundException("Claim not found: " + claimId));
         Item item = itemService.getById(claim.getItemId());
         itemService.verifyAuthorized(item, confirmer);
+        requireVerifiedParticipants(claim);
 
         if (confirmer.getId().equals(claim.getClaimantUserId())) {
             throw new UnauthorizedException("Ask the reporter or another admin to confirm.");
@@ -254,6 +281,7 @@ public class ClaimService {
 
     // A similarity score alone must never close a report.
     public synchronized void closeRecoveredReport(String claimId, String lostId, User user) {
+        requireVerified(user);
         Claim claim = claimRepo.findById(claimId)
                 .orElseThrow(() -> new ItemNotFoundException("Claim not found."));
         Item lost = itemService.getById(lostId);
@@ -306,6 +334,7 @@ public class ClaimService {
         if (user.isAdmin()) return true;
         // Own ID card?
         if (filePath.equals(user.getIdCardProofPath())) return true;
+        if (!user.isIdentityVerified()) return false;
         // Claim proof image where user is claimant or item owner?
         Set<String> ownedItemIds = itemService.findByOwner(user.getId()).stream()
                 .map(Item::getId)

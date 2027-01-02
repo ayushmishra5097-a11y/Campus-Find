@@ -724,9 +724,18 @@ async function loadMyActivity() {
   const actor = currentUser;
   if (!actor) return;
   loadInbox(actor, request);
+  const data = await apiFetch("/api/my/activity");
+  if (request !== activityRequest || currentUser !== actor) return;
+  Object.assign(currentUser, data.user);
+  const verified = currentUser.role === "ADMIN" || currentUser.identityStatus === "VERIFIED";
   document.getElementById("profileBanner").innerHTML = `
     <div>
       <h2>${escapeHtml(currentUser.fullName)}</h2>
+      ${verified ? "" : `<p>${currentUser.identityStatus === "REJECTED"
+        ? "Upload a new college ID in Profile Settings for another review."
+        : currentUser.idCardProofPath ? "College ID submitted. Waiting for admin approval."
+        : "Upload your college ID in Profile Settings to request verification."}</p>
+        <p>You can browse and report items. Claims and handovers require approval.</p>`}
       <p class="profile-meta">${escapeHtml(currentUser.rollNo)} · ${escapeHtml(currentUser.department)} · ${escapeHtml(currentUser.semester)} · ${escapeHtml(currentUser.collegeName)}</p>
     </div>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -737,10 +746,8 @@ async function loadMyActivity() {
   const profileButton = document.getElementById("btnOpenProfile");
   if (profileButton) profileButton.addEventListener("click", openProfileModal);
 
-  const data = await apiFetch("/api/my/activity");
-  if (request !== activityRequest || currentUser !== actor) return;
   renderItemGrid("myItemsList", null, data.myItems);
-  renderClaimList("incomingClaimsList", data.incomingClaims, true);
+  renderClaimList("incomingClaimsList", data.incomingClaims, verified);
   renderClaimList("myClaimsList", data.myClaims, false, data.myItems.filter(i => i.type === "LOST" && i.status === "OPEN"));
 }
 
@@ -785,9 +792,12 @@ function renderAdminStudents(accounts, owner, query = "") {
             <span class="badge badge-pending">${admin ? "Admin" : escapeHtml(s.identityStatusLabel)}</span>
           </div>
           ${!admin && s.identityStatus !== "VERIFIED" ? `
+            <p>${escapeHtml(s.collegeName)} · ${escapeHtml(s.department)} · ${escapeHtml(s.semester)}</p>
+            ${s.idCardProofPath ? `<a href="${escapeAttr(s.idCardProofPath)}" target="_blank" rel="noopener noreferrer">Review college ID photo</a>`
+              : "<p>Waiting for a college ID photo before approval.</p>"}
             <div class="claim-actions">
               <input type="text" class="input" style="max-width:220px;" id="identity-note-${escapeAttr(s.id)}" placeholder="Review note..." />
-              <button class="btn btn-found btn-sm" data-action="review-student" data-id="${escapeAttr(s.id)}" data-approve="true">Approve</button>
+              <button class="btn btn-found btn-sm" data-action="review-student" data-id="${escapeAttr(s.id)}" data-approve="true" ${s.idCardProofPath ? "" : "disabled"}>Approve</button>
               <button class="btn btn-danger btn-sm" data-action="review-student" data-id="${escapeAttr(s.id)}" data-approve="false">Reject</button>
             </div>` : ""}
           ${owner && (admin || s.emailVerified) ? `
@@ -857,7 +867,7 @@ window.reviewStudentIdentity = async function (userId, approve) {
       body: JSON.stringify({ note: noteEl ? noteEl.value.trim() : "" })
     });
     showToast("Student verification updated.", "success");
-    await loadAdminClaims();
+    await Promise.all([loadAdminClaims(), loadStats()]);
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -899,12 +909,12 @@ function renderClaimList(containerId, claims, canReview, lost = []) {
       ${canReview && !c.mine && c.status === "PENDING" ? `
         <div class="claim-actions">
           <input type="text" class="input" style="max-width:220px;" data-note placeholder="Optional review note..." />
-          <button class="btn btn-found btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="true">Approve Claim</button>
+          <button class="btn btn-found btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="true" ${c.participantsVerified ? "" : "disabled"}>Approve Claim</button>
           <button class="btn btn-ghost btn-sm" data-action="request-claim-info" data-id="${escapeAttr(c.id)}">Request Info</button>
           <button class="btn btn-danger btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="false">Reject</button>
         </div>
       ` : ""}
-      ${canReview && !c.mine && c.status === "AWAITING_HANDOVER" ? `
+      ${canReview && !c.mine && c.participantsVerified && c.status === "AWAITING_HANDOVER" ? `
         <div class="claim-actions">
           <input type="text" class="input" style="max-width:220px;" data-code maxlength="6" inputmode="numeric" placeholder="6-digit handover code" />
           <button class="btn btn-found btn-sm" data-action="confirm-handover" data-id="${escapeAttr(c.id)}">Confirm Handover</button>
@@ -1044,6 +1054,8 @@ function renderDetailModal(data) {
   let claimBlock = "";
   if (item.status === "RETURNED") {
     claimBlock = `<div class="verified-chip">✓ This item has been verified and safely returned to its owner.</div>`;
+  } else if (!data.canClaim) {
+    claimBlock = '<p class="highlight-box">College ID verification is required to submit or review claims and complete handovers. Open My Activity to check your status or upload your ID in Profile Settings.</p>';
   } else if (claims.some(c => c.mine && ["PENDING","MORE_INFO_REQUESTED","AWAITING_HANDOVER"].includes(c.status))) {
     claimBlock = '<p class="verified-chip">Your claim is below. You can also track it in My Activity.</p>';
   } else if (data.awaitingPickup) {
@@ -1083,12 +1095,12 @@ function renderDetailModal(data) {
       ${authorized && !c.mine && c.status === "PENDING" ? `
         <div class="claim-actions">
           <input type="text" class="input" style="max-width:240px;" data-note placeholder="Optional note..." />
-          <button class="btn btn-found btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="true">Approve Claim</button>
+          <button class="btn btn-found btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="true" ${c.participantsVerified ? "" : "disabled"}>Approve Claim</button>
           <button class="btn btn-ghost btn-sm" data-action="request-claim-info" data-id="${escapeAttr(c.id)}">Request Info</button>
           <button class="btn btn-danger btn-sm" data-action="review-claim" data-id="${escapeAttr(c.id)}" data-approve="false">Reject</button>
         </div>
       ` : ""}
-      ${authorized && !c.mine && c.status === "AWAITING_HANDOVER" ? `
+      ${authorized && !c.mine && c.participantsVerified && c.status === "AWAITING_HANDOVER" ? `
         <div class="claim-actions">
           <input type="text" class="input" style="max-width:240px;" data-code maxlength="6" inputmode="numeric" placeholder="6-digit handover code" />
           <button class="btn btn-found btn-sm" data-action="confirm-handover" data-id="${escapeAttr(c.id)}">Confirm Handover</button>
@@ -1375,7 +1387,10 @@ async function markNotificationsRead() {
 function claimExtras(c, lost) {
   const id = escapeAttr(c.id);
   let html = c.additionalEvidence ? `<p><strong>Additional evidence</strong> · ${escapeHtml(c.additionalEvidence)}</p>` : "";
-  if (!c.mine) return html;
+  if (!c.participantsVerified && ["PENDING","AWAITING_HANDOVER","MORE_INFO_REQUESTED"].includes(c.status)) {
+    html += '<p class="highlight-box">Approval and handover are paused until both students are verified.</p>';
+  }
+  if (!c.mine || (currentUser.role !== "ADMIN" && currentUser.identityStatus !== "VERIFIED")) return html;
   if (lost) html += `<button class="btn btn-sm btn-ghost" data-action="open-item" data-id="${escapeAttr(c.itemId)}">View report and contact status</button>`;
   if (c.status === "MORE_INFO_REQUESTED") {
     html += `<label>Additional evidence<textarea class="input" rows="3" maxlength="1000" placeholder="Answer the reviewer's question"></textarea></label>
