@@ -424,7 +424,13 @@ public class ApiHandler implements HttpHandler {
                 }
                 if ("GET".equals(method) && "/api/admin/claims".equals(path)) {
                     List<Map<String, Object>> list = claimService.getAllClaims().stream()
-                            .map(c -> claimView(c, admin))
+                            .map(c -> {
+                                var view = claimView(c, admin);
+                                view.put("claimantVerified", authService.isVerifiedParticipant(c.getClaimantUserId()));
+                                view.put("demoClaim", "USR-1003".equals(c.getClaimantUserId())
+                                        && "karan.patel@campus.edu".equalsIgnoreCase(c.getClaimantEmail()));
+                                return reviewView(view, c.getItemId());
+                            })
                             .toList();
                     sendJson(exchange, 200, Map.of("claims", list));
                     return;
@@ -483,7 +489,7 @@ public class ApiHandler implements HttpHandler {
                 }
                 if ("GET".equals(method) && "/api/admin/abuse-reports".equals(path)) {
                     List<Map<String, Object>> list = abuseService.listAll().stream()
-                            .map(AbuseReport::toMap)
+                            .map(r -> reviewView(r.toMap(), r.getItemId()))
                             .toList();
                     sendJson(exchange, 200, Map.of("reports", list));
                     return;
@@ -492,10 +498,23 @@ public class ApiHandler implements HttpHandler {
                     String[] parts = path.substring("/api/admin/abuse-reports/".length()).split("/");
                     if (parts.length == 2 && "status".equals(parts[1])) {
                         Map<String, Object> body = readJsonObject(exchange);
-                        String status = SimpleJson.str(body, "status");
-                        String label = "DISMISSED".equalsIgnoreCase(status) ? "Dismissed flag" : "Reviewed flag";
-                        AbuseReport updated = logged(admin, label, parts[0], reason(body),
-                                () -> abuseService.updateStatus(parts[0], status));
+                        String status = SimpleJson.str(body, "status").toUpperCase(java.util.Locale.ROOT);
+                        var report = abuseService.get(parts[0]);
+                        String label = switch (status) {
+                            case "DISMISSED" -> "Dismissed complaint";
+                            case "HIDDEN" -> "Hid listing";
+                            case "RESTORED" -> "Restored listing";
+                            default -> "Reviewed flag";
+                        };
+                        String target = parts[0] + " · " + report.getItemId();
+                        AbuseReport updated = logged(admin, label, target, reason(body), () -> {
+                            synchronized (claimService) {
+                                if ("HIDDEN".equals(status) && claimService.getClaimsForItem(report.getItemId())
+                                        .stream().anyMatch(c -> c.getStatus().isActive()))
+                                    throw new CampusFindException("Resolve active ownership claims first.", 409);
+                                return abuseService.updateStatus(parts[0], status);
+                            }
+                        });
                         sendJson(exchange, 200, Map.of("report", updated.toMap(), "message", "Abuse report updated."));
                         return;
                     }
@@ -515,6 +534,32 @@ public class ApiHandler implements HttpHandler {
             e.printStackTrace();
             sendJson(exchange, 500, Map.of("error", "Internal server error."));
         }
+    }
+
+    // Admin-only context. Use an allowlist so contact data and private proof stay out of listings.
+    private Map<String,Object> reviewView(Map<String,Object> view, String id) {
+        itemService.forModeration(id).ifPresent(item -> {
+            view.put("itemTitle", item.getTitle());
+            view.put("location", item.getLocation().getDisplayName());
+            view.put("category", item.getCategory().name());
+            view.put("categoryName", item.getCategory().getDisplayName());
+            view.put("imagePath", item.getImagePath());
+            view.put("description", item.getDescription());
+            view.put("eventDate", item.getEventDate());
+            view.put("itemStatus", item.getStatus().name());
+            view.put("itemType", item.getItemType());
+            view.put("postedBy", item.getReporterName());
+            view.put("posterVerified", authService.isVerifiedParticipant(item.getOwnerUserId()));
+            view.put("demoListing", switch (String.valueOf(item.getOwnerUserId())) {
+                case "USR-1001" -> "student@campus.edu".equalsIgnoreCase(item.getReporterEmail());
+                case "USR-1002" -> "priya.singh@campus.edu".equalsIgnoreCase(item.getReporterEmail());
+                case "USR-1004" -> "sneha.k@campus.edu".equalsIgnoreCase(item.getReporterEmail());
+                case "USR-1005" -> "ankit.raj@campus.edu".equalsIgnoreCase(item.getReporterEmail());
+                case "USR-1006" -> "deepak.k@campus.edu".equalsIgnoreCase(item.getReporterEmail());
+                default -> false;
+            });
+        });
+        return view;
     }
 
     private String reason(Map<String,Object> body) {
