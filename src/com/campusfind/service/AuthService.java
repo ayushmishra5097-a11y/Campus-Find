@@ -517,7 +517,7 @@ public class AuthService {
         student.setIdentityStatus(IdentityStatus.PENDING_REVIEW);
         student.setIdentityNote(message);
         userRepo.save(student);
-        notificationService.notifyUser(userId, "VERIFICATION", "Student verification reset", message, "");
+        notificationService.notifyDecision(userId, "Student verification reset", message);
     }
 
     public synchronized User reviewStudentIdentity(String token, String userId, boolean approve,
@@ -545,14 +545,12 @@ public class AuthService {
         student.setIdentityNote(note != null ? note.trim() : "");
         userRepo.save(student);
 
-        notificationService.notifyUser(
+        notificationService.notifyDecision(
                 student.getId(),
-                "VERIFICATION",
                 approve ? "Student status verified" : "College ID Needs Attention",
                 approve
                         ? "Your student status has been verified."
-                        : "Reason: " + note.strip() + "\nOpen My Activity and choose Upload a new ID to resubmit.",
-                ""
+                        : "Reason: " + note.strip() + "\nOpen My Activity and choose Upload a new ID to resubmit."
         );
         return student;
     }

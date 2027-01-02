@@ -90,7 +90,7 @@ public class Main {
                     : new DevEmailService();
 
             // 4. Core business services
-            NotificationService notificationService = new NotificationService(notifRepo);
+            NotificationService notificationService = new NotificationService(notifRepo, userRepo, emailService, config.getPublicBaseUrl());
             MatchingService matchingService = new MatchingService(itemRepo);
             AuthService authService = new AuthService(config, userRepo, storageService, emailService, notificationService);
             ItemService itemService = new ItemService(itemRepo, storageService, matchingService, notificationService);

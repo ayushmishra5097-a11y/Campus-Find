@@ -233,7 +233,7 @@
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
             </div>
             <h3>Automatic Smart Matching</h3>
-            <p>See the strongest match for each report and the details that agree. Both reporters get a notification.</p>
+            <p>See the strongest match for each report and the details that agree. Both reporters get an in-app alert and an email when a strong match appears.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon fi-green">
@@ -258,7 +258,7 @@
         </details>
         <details class="faq-item">
           <summary>What if my college ID is rejected?</summary>
-          <p>Open My activity to see the reason. Choose Upload a new ID, select a clear photo showing the full card, then save your profile. An admin can review the new upload.</p>
+          <p>Check your email or open My activity to see the reason. Choose Upload a new ID, select a clear photo showing the full card, then save your profile. An admin can review the new upload.</p>
         </details>
         <details class="faq-item">
           <summary>How does ownership proof work?</summary>
@@ -740,6 +740,13 @@
           </div>
 
         </details>
+        <div id="duplicateNotice" class="form-group hidden" role="alert">
+          <p id="duplicateText"></p>
+          <div class="claim-actions">
+            <button type="button" class="btn btn-ghost" id="openDuplicate">Open earlier report</button>
+            <button type="button" class="btn btn-primary hidden" id="differentItem">This is a different item</button>
+          </div>
+        </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close="reportModal">Cancel</button>
           <button type="submit" class="btn btn-primary" id="btnSubmitReport">Publish Report</button>
