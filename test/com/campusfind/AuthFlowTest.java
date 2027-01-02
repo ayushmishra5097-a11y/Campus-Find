@@ -161,7 +161,10 @@ public class AuthFlowTest {
         adminRequest(owner,"access",grant,409);
         check(new FileUserRepository(dir.resolve("users.json")).findById(id).orElseThrow().isAdmin());
         String helper = signIn(auth,email,pass);
-        check(Boolean.FALSE.equals(adminRequest(helper,"students",null,200).get("canManageAdmins")));
+        adminRequest(helper,"students",null,403);
+        String other = users.findByEmail("student@example.org").orElseThrow().getId();
+        adminRequest(helper,"students/"+other+"/approve",Map.of("note","Checked"),403);
+        adminRequest(helper,"students/"+other+"/reject",Map.of(),403);
         adminRequest(helper,"access",revoke,403);
         adminRequest(helper,"access",Map.of("userId",ownerId,"action","revoke"),403);
         adminRequest(helper,"access",Map.of("userId",users.findByEmail("student@example.org").orElseThrow().getId(),"action","grant"),403);
@@ -172,10 +175,14 @@ public class AuthFlowTest {
         var restored = new FileUserRepository(dir.resolve("users.json"));
         var saved = restored.findById(id).orElseThrow();
         check(!saved.isAdmin() && saved.getIdentityStatus()==status);
+        adminRequest(owner,"students/"+id+"/approve",Map.of(),400);
+        adminRequest(owner,"students/"+id+"/approve",Map.of("note","Confirmed in person"),200);
+        check(account.isIdentityVerified() && account.getIdentityNote().startsWith("Manual verification"));
+        adminRequest(owner,"students/"+id+"/reject",Map.of(),409);
         var restart = new AuthService(config,restored,null,mail,new NotificationService(
                 new FileNotificationRepository(dir.resolve("notifications.json"))));
         check(restart.getUserFromToken(helper).isEmpty() && restart.getUserFromToken(student).isEmpty());
-        check(Boolean.TRUE.equals(restart.managementView(owner).get("canManageAdmins")));
+        check(Boolean.TRUE.equals(restart.managementView(owner, "", "ALL", 1).get("canManageAdmins")));
         check(!restart.requireUser(signIn(restart,email,pass)).isAdmin());
 
         // Use the real reset endpoints with a captured test mailbox and a fresh password.
@@ -209,7 +216,7 @@ public class AuthFlowTest {
             throw new AssertionError("Old owner password accepted after restart");
         } catch (com.campusfind.exception.UnauthorizedException expected) { check(true); }
         String afterRestart = signIn(restarted,ownerEmail,fresh);
-        check(Boolean.TRUE.equals(restarted.managementView(afterRestart).get("canManageAdmins")));
+        check(Boolean.TRUE.equals(restarted.managementView(afterRestart, "", "ALL", 1).get("canManageAdmins")));
         check(!restarted.requireUser(signIn(restarted,email,pass)).isAdmin());
         var retry = restarted.forgotPassword(ownerEmail);
         String validCode = mail.code;

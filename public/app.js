@@ -41,6 +41,12 @@ function bindEvents() {
     '<nav id="pages" class="claim-actions" style="margin-top:16px" aria-label="Item pages"></nav>');
   document.getElementById("profileBanner").insertAdjacentHTML("afterend",
     '<details class="panel-box" style="margin-bottom:16px"><summary id="inboxLabel">Notifications</summary><div id="inbox" class="stack-list"></div></details>');
+  bindDirectory();
+  document.getElementById("backToTop").addEventListener("click", () => {
+    document.getElementById("brandHomeLink").focus({preventScroll:true});
+    window.scrollTo({top:0, left:0, behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"});
+  });
+  document.getElementById("regPending").addEventListener("change", syncRollField);
   // Brand home
   document.getElementById("brandHomeLink").addEventListener("click", (e) => {
     if (currentUser) { e.preventDefault(); switchTab("browse"); }
@@ -77,7 +83,7 @@ function bindEvents() {
       case "reply": submitEvidence(button, box, id); break;
       case "close-lost": closeRecovered(button, box, id); break;
       case "open-item": openDetailModal(id); break;
-      case "review-student": window.reviewStudentIdentity(id, button.dataset.approve === "true"); break;
+      case "review-student": reviewStudentIdentity(button); break;
       case "resolve-abuse": window.resolveAbuseReport(id); break;
       case "review-claim": window.reviewClaim(id, button.dataset.approve === "true", box); break;
       case "request-claim-info": window.requestClaimInfo(id, box); break;
@@ -234,9 +240,18 @@ function renderAuthState() {
   document.getElementById("appView").classList.toggle("hidden", !loggedIn);
   document.getElementById("tabBtnAdmin").classList.toggle("hidden", !isAdmin);
 
+  document.getElementById("tabBtnUsers").classList.toggle("hidden", !currentUser?.canManageUsers);
+  if (!currentUser?.canManageUsers) {
+    directoryRequest++;
+    clearTimeout(directoryTimer);
+    document.getElementById("accountSearch").value = "";
+    document.getElementById("accountFilter").value = "ALL";
+    document.getElementById("adminStudentsList").replaceChildren();
+    document.getElementById("userCount").textContent = "";
+    if (document.querySelector("#tab-users.active")) switchTab("browse");
+  }
   if (!isAdmin) {
     document.getElementById("adminClaimsList").replaceChildren();
-    document.getElementById("adminStudentsList").replaceChildren();
     document.getElementById("adminAbuseList").replaceChildren();
     if (document.getElementById("tab-admin").classList.contains("active")) {
       switchTab("browse");
@@ -247,7 +262,7 @@ function renderAuthState() {
     document.getElementById("userPill").title = currentUser.identityStatusLabel || "Student";
     document.getElementById("userAvatar").textContent = (currentUser.fullName || "S").charAt(0).toUpperCase();
     document.getElementById("userDisplayName").textContent = currentUser.fullName;
-    document.getElementById("userDisplayRoll").textContent = currentUser.role === "ADMIN" ? "ADMIN" : currentUser.rollNo;
+    document.getElementById("userDisplayRoll").textContent = currentUser.role === "ADMIN" ? (currentUser.canManageUsers ? "SUPER ADMIN" : "ADMIN") : currentUser.rollNo || "Roll pending";
   }
 }
 
@@ -479,6 +494,7 @@ async function completeRegistration(e) {
       proof: registrationProof,
       password: document.getElementById("regPassword").value,
       fullName: document.getElementById("regFullName").value.trim(),
+      registrationPending: document.getElementById("regPending").checked,
       rollNo: document.getElementById("regRollNo").value.trim(),
       department: document.getElementById("regDepartment").value.trim(),
       semester: document.getElementById("regSemester").value,
@@ -504,12 +520,21 @@ async function completeRegistration(e) {
   }
 }
 
+function syncRollField() {
+  const pending = document.getElementById("regPending").checked;
+  const roll = document.getElementById("regRollNo");
+  roll.required = !pending;
+  roll.disabled = pending;
+  if (pending) roll.value = "";
+}
+
 function resetRegisterUi() {
   countdown(document.getElementById("btnSendOtp"), 0, "Send OTP");
   signupChallenge = registrationProof = "";
   verifiedRegEmail = "";
   regIdCardDataUrl = "";
   document.getElementById("registerForm").reset();
+  syncRollField();
   document.getElementById("regEmail").value = "";
   document.getElementById("regOtp").value = "";
   document.getElementById("otpBanner").classList.add("hidden");
@@ -629,6 +654,7 @@ async function loadStats(stats) {
 }
 
 function switchTab(name) {
+  if (name === "users" && !currentUser?.canManageUsers) return;
   if (name === "admin" && (!currentUser || currentUser.role !== "ADMIN")) return;
   document.querySelectorAll(".tab").forEach(t => {
     const selected = t.dataset.tab === name;
@@ -640,6 +666,7 @@ function switchTab(name) {
   if (name === "matches") loadMatches().catch(e => showToast(e.message, "error"));
   if (name === "activity") loadMyActivity().catch(e => showToast(e.message, "error"));
   if (name === "admin") loadAdminClaims();
+  if (name === "users") loadDirectory(directoryPage);
 }
 
 let reportFilter = "ALL";
@@ -798,10 +825,10 @@ async function loadMyActivity() {
       <h2>${escapeHtml(currentUser.fullName)}</h2>
       ${verified ? "" : `<p>${currentUser.identityStatus === "REJECTED"
         ? "Upload a new college ID in Profile Settings for another review."
-        : currentUser.idCardProofPath ? "College ID submitted. Waiting for admin approval."
-        : "Upload your college ID in Profile Settings to request verification."}</p>
+        : currentUser.idCardProofPath ? "College ID submitted. Waiting for Super Admin approval."
+        : "Upload your ID in Profile Settings or ask the Super Admin for an in-person check if it’s unavailable."}</p>
         <p>You can browse and report items. Claims and handovers require approval.</p>`}
-      <p class="profile-meta">${escapeHtml(currentUser.rollNo)} · ${escapeHtml(currentUser.department)} · ${escapeHtml(currentUser.semester)} · ${escapeHtml(currentUser.collegeName)}</p>
+      <p class="profile-meta">${escapeHtml(currentUser.rollNo || "Roll pending")} · ${escapeHtml(currentUser.department)} · ${escapeHtml(currentUser.semester)} · ${escapeHtml(currentUser.collegeName)}</p>
     </div>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
       <span class="verified-badge-light">${escapeHtml(currentUser.identityStatusLabel || "Student")} · ${escapeHtml(currentUser.email)}</span>
@@ -821,88 +848,128 @@ async function loadAdminClaims() {
   const actor = currentUser;
   const request = ++adminRequest;
   try {
-    const [claimsResult, studentsResult, abuseResult] = await Promise.all([
+    const [claimsResult, abuseResult] = await Promise.all([
       apiFetch("/api/admin/claims"),
-      apiFetch("/api/admin/students"),
       apiFetch("/api/admin/abuse-reports")
     ]);
     if (actor !== currentUser || request !== adminRequest) return;
     renderClaimList("adminClaimsList", claimsResult.claims, true);
-    renderAdminStudents(studentsResult.students, studentsResult.canManageAdmins === true);
     renderAdminAbuse(abuseResult.reports);
   } catch (error) {
     if (request === adminRequest) showToast(error.message, "error");
   }
 }
 
-function renderAdminStudents(accounts, owner, query = "") {
-  const el = document.getElementById("adminStudentsList");
-  el.innerHTML = `
-    ${owner ? '<p><strong>Super Admin</strong> · Only you can grant or remove admin access.</p>' : ""}
-    <input type="search" id="accountSearch" class="input" aria-label="Find by name, email or roll number" placeholder="Search name, email or roll number" />
-    <div class="stack-list" id="accountResults"></div>`;
-  const search = el.querySelector("#accountSearch");
-  const results = el.querySelector("#accountResults");
-  search.value = query;
-  const sorted = [...accounts].sort((a,b) => Number(b.role === "ADMIN") - Number(a.role === "ADMIN"));
-  function draw() {
-    const term = search.value.trim().toLowerCase();
-    const matches = sorted.filter(s => [s.fullName,s.email,s.rollNo].some(v => v && v.toLowerCase().includes(term)));
-    results.innerHTML = matches.map(s => {
-      const admin = s.role === "ADMIN";
-      return `
-        <div class="claim-box" style="overflow-wrap:anywhere">
-          <div class="claim-box-head">
-            <div><strong>${escapeHtml(s.fullName)}</strong><br/><small>${escapeHtml(s.email)}${s.rollNo ? " · " + escapeHtml(s.rollNo) : ""}</small></div>
-            <span class="badge badge-pending">${admin ? "Admin" : escapeHtml(s.identityStatusLabel)}</span>
-          </div>
-          ${!admin && s.identityStatus !== "VERIFIED" ? `
-            <p>${escapeHtml(s.collegeName)} · ${escapeHtml(s.department)} · ${escapeHtml(s.semester)}</p>
-            ${s.idCardProofPath ? `<a href="${escapeAttr(s.idCardProofPath)}" target="_blank" rel="noopener noreferrer">Review college ID photo</a>`
-              : "<p>Waiting for a college ID photo before approval.</p>"}
-            <div class="claim-actions">
-              <input type="text" class="input" style="max-width:220px;" id="identity-note-${escapeAttr(s.id)}" placeholder="Review note..." />
-              <button class="btn btn-found btn-sm" data-action="review-student" data-id="${escapeAttr(s.id)}" data-approve="true" ${s.idCardProofPath ? "" : "disabled"}>Approve</button>
-              <button class="btn btn-danger btn-sm" data-action="review-student" data-id="${escapeAttr(s.id)}" data-approve="false">Reject</button>
-            </div>` : ""}
-          ${owner && (admin || s.emailVerified) ? `
-            <button type="button" class="btn ${admin ? "btn-danger" : "btn-primary"} btn-sm" data-access-id="${escapeAttr(s.id)}">
-              ${admin ? "Remove Admin" : "Make Admin"}
-            </button>` : ""}
-        </div>`;
-    }).join("") || "<p>No matching accounts.</p>";
-  }
-  search.addEventListener("input", draw);
-  draw();
-  if (!owner) return;
-  const actor = currentUser;
-  let busy = false;
-  results.addEventListener("click", async event => {
+let directoryRequest = 0, directoryPage = 1, directoryTimer;
+const directoryControl = id => document.getElementById(id);
+
+function bindDirectory() {
+  const search = directoryControl("accountSearch");
+  const filter = directoryControl("accountFilter");
+  search.addEventListener("input", () => {
+    clearTimeout(directoryTimer);
+    directoryRequest++;
+    directoryTimer = setTimeout(() => loadDirectory(1), 250);
+  });
+  filter.addEventListener("change", () => loadDirectory(1));
+  directoryControl("resetUsers").onclick = () => {
+    search.value = "";
+    filter.value = "ALL";
+    loadDirectory(1);
+  };
+  directoryControl("usersPrev").onclick = () => loadDirectory(directoryPage - 1);
+  directoryControl("usersNext").onclick = () => loadDirectory(directoryPage + 1);
+  directoryControl("usersPage").onchange = event => loadDirectory(Number(event.target.value));
+  directoryControl("adminStudentsList").addEventListener("click", event => {
     const button = event.target.closest("[data-access-id]");
-    if (!button || busy || actor !== currentUser) return;
-    const account = accounts.find(a => a.id === button.dataset.accessId);
-    if (!account) return;
-    const grant = account.role !== "ADMIN";
-    const question = grant
-      ? "Give " + account.email + " admin access to student details, ownership proofs, claims and reports?"
-      : "Remove admin access from " + account.email + "? Their student account will remain.";
-    if (!window.confirm(question + " They will be signed out.")) return;
-    busy = button.disabled = true;
-    try {
-      const result = await apiFetch("/api/admin/access", {
-        method: "POST", body: JSON.stringify({userId:account.id, action:grant ? "grant" : "revoke"})
-      });
-      if (actor !== currentUser) return;
-      showToast(result.message, "success");
-      const fresh = await apiFetch("/api/admin/students");
-      if (actor === currentUser && el.contains(results))
-        renderAdminStudents(fresh.students, fresh.canManageAdmins === true, search.value);
-    } catch (error) {
-      showToast(error.message, "error");
-    } finally {
-      busy = button.disabled = false;
+    if (!button) return;
+    const grant = button.dataset.grant === "true";
+    const email = button.closest("details").querySelector(".account-email").textContent;
+    const message = grant
+      ? "Give " + email + " admin access to claims, proofs and reported posts? This does not verify their student record."
+      : "Remove admin access from " + email + "? Their student account will remain.";
+    if (confirm(message + " They will be signed out.")) {
+      updateAccount(button, "/api/admin/access", {userId:button.dataset.accessId, action:grant ? "grant" : "revoke"});
     }
   });
+}
+
+async function loadDirectory(page) {
+  if (!currentUser?.canManageUsers) return;
+  const request = ++directoryRequest;
+  clearTimeout(directoryTimer);
+  const params = new URLSearchParams({page, q:directoryControl("accountSearch").value.trim(),
+    filter:directoryControl("accountFilter").value});
+  const list = directoryControl("adminStudentsList");
+  const count = directoryControl("userCount");
+  const pages = directoryControl("usersPage");
+  const prev = directoryControl("usersPrev"), next = directoryControl("usersNext");
+  prev.disabled = next.disabled = pages.disabled = true;
+  count.textContent = "Loading users…";
+  list.replaceChildren();
+  try {
+    const data = await apiFetch("/api/admin/students?" + params);
+    if (request !== directoryRequest || !currentUser?.canManageUsers) return;
+    directoryPage = data.page;
+    count.textContent = `${data.total} ${data.total === 1 ? "account" : "accounts"} · Page ${data.page} of ${data.totalPages}`;
+    pages.replaceChildren(...Array.from({length:data.totalPages}, (_,i) => new Option(i+1, i+1)));
+    pages.value = data.page;
+    pages.disabled = data.totalPages === 1;
+    prev.disabled = data.page <= 1;
+    next.disabled = data.page >= data.totalPages;
+    list.innerHTML = data.students.map(accountRow).join("") || "<p>No matching accounts. Try another search or reset the filters.</p>";
+  } catch (error) {
+    if (request === directoryRequest) count.textContent = error.message + " Use Reset to retry.";
+  }
+}
+
+function accountRow(s) {
+  const admin = s.role === "ADMIN";
+  const verified = s.identityStatus === "VERIFIED";
+  const manual = !s.idCardProofPath || !s.rollNo;
+  const id = escapeAttr(s.id);
+  const status = admin ? "Admin" : verified ? "Verified" : s.identityStatus === "REJECTED" ? "Rejected" : "Pending";
+  const badge = admin ? "open" : verified ? "returned" : status === "Rejected" ? "rejected" : "pending";
+  return `<details class="account-row" name="user-review">
+    <summary>
+      <span class="account-name"><strong>${escapeHtml(s.fullName)}</strong><span class="account-email">${escapeHtml(s.email)}</span></span>
+      <span class="account-roll">${escapeHtml(s.rollNo || "Roll pending")}</span>
+      <span class="badge badge-${badge}">${status}</span>
+    </summary>
+    <div class="account-review">
+      <p>${[s.collegeName,s.department,s.semester,s.phone].filter(Boolean).map(escapeHtml).join(" · ")}</p>
+      ${s.identityNote ? `<p>${escapeHtml(s.identityNote)}</p>` : ""}
+      ${s.idCardProofPath ? `<a href="${escapeAttr(s.idCardProofPath)}" target="_blank" rel="noopener noreferrer">View college ID ↗</a>` : "<p>No college ID uploaded.</p>"}
+      ${!admin && !verified ? `
+        ${manual ? "<p>For manual approval, confirm the student’s identity in person or with the college. Say how you checked it. The student can see this note.</p>" : ""}
+        <label>Review note ${manual ? "(required for approval)" : "(optional)"}
+          <input class="input" maxlength="250" id="identity-note-${id}" placeholder="${manual ? "e.g. Confirmed with the department office" : "Feedback for the student"}" />
+        </label>
+        <div class="claim-actions">
+          <button class="btn btn-found" data-action="review-student" data-id="${id}" data-approve="true" data-manual="${manual}" ${s.emailVerified ? "" : "disabled"}>${manual ? "Approve manually" : "Approve student"}</button>
+          <button class="btn btn-ghost" data-action="review-student" data-id="${id}" data-approve="false">Reject</button>
+        </div>` : ""}
+      ${admin || s.emailVerified ? `<div class="role-action"><button class="btn btn-ghost" data-access-id="${id}" data-grant="${!admin}">${admin ? "Remove Admin" : "Make Admin"}</button></div>` : "<p>Email verification required.</p>"}
+    </div>
+  </details>`;
+}
+
+async function updateAccount(button, url, body) {
+  const actor = currentUser;
+  if (!actor?.canManageUsers || button.disabled) return;
+  const actions = button.closest("details").querySelectorAll("button");
+  const enabled = [...actions].filter(b => !b.disabled);
+  enabled.forEach(b => b.disabled = true);
+  try {
+    const result = await apiFetch(url, {method:"POST", body:JSON.stringify(body)});
+    if (actor !== currentUser) return;
+    showToast(result.message, "success");
+    await Promise.all([loadDirectory(directoryPage), loadStats()]);
+  } catch (error) {
+    showToast(error.message, "error");
+  } finally {
+    enabled.forEach(b => b.disabled = false);
+  }
 }
 
 function renderAdminAbuse(reports) {
@@ -924,19 +991,20 @@ function renderAdminAbuse(reports) {
   `).join("");
 }
 
-window.reviewStudentIdentity = async function (userId, approve) {
-  const noteEl = document.getElementById("identity-note-" + userId);
-  try {
-    await apiFetch(`/api/admin/students/${encodeURIComponent(userId)}/${approve ? "approve" : "reject"}`, {
-      method: "POST",
-      body: JSON.stringify({ note: noteEl ? noteEl.value.trim() : "" })
-    });
-    showToast("Student verification updated.", "success");
-    await Promise.all([loadAdminClaims(), loadStats()]);
-  } catch (err) {
-    showToast(err.message, "error");
+function reviewStudentIdentity(button) {
+  const id = button.dataset.id;
+  const approve = button.dataset.approve === "true";
+  const field = directoryControl("identity-note-" + id);
+  const note = field.value.trim();
+  if (approve && button.dataset.manual === "true" && !note) {
+    field.focus();
+    showToast("Add how you confirmed this student’s identity.", "error");
+    return;
   }
-};
+  const email = button.closest("details").querySelector(".account-email").textContent;
+  if (!confirm((approve ? "Verify " : "Reject verification for ") + email + "?")) return;
+  updateAccount(button, `/api/admin/students/${encodeURIComponent(id)}/${approve ? "approve" : "reject"}`, {note});
+}
 
 window.resolveAbuseReport = async function (reportId) {
   try {
@@ -1123,7 +1191,7 @@ function renderDetailModal(data) {
   if (item.status === "RETURNED") {
     claimBlock = `<div class="verified-chip">✓ This item has been verified and safely returned to its owner.</div>`;
   } else if (!data.canClaim) {
-    claimBlock = `<div class="verify-step">An admin needs to verify your college ID before you can make or review a claim or hand over an item.
+    claimBlock = `<div class="verify-step">The Super Admin needs to verify your student status before you can make or review a claim or hand over an item.
       <button class="btn btn-primary" id="checkIdentity">Check my verification</button></div>`;
   } else if (claims.some(c => c.mine && ["PENDING","MORE_INFO_REQUESTED","AWAITING_HANDOVER"].includes(c.status))) {
     claimBlock = '<p class="verified-chip">Your claim is below. You can also track it in My Activity.</p>';
@@ -1340,6 +1408,8 @@ window.confirmHandover = async function (claimId, box) {
 };
 
 function openProfileModal() {
+  document.getElementById("pendingRoll").classList.toggle("hidden", !!currentUser.rollNo);
+  document.getElementById("profileRoll").value = "";
   document.getElementById("profilePhone").value = currentUser.phone || "";
   document.getElementById("profileDepartment").value = currentUser.department || "";
   document.getElementById("profileSemester").value = currentUser.semester || "";
@@ -1356,6 +1426,7 @@ async function saveProfile(e) {
     const res = await apiFetch("/api/profile", {
       method: "PUT",
       body: JSON.stringify({
+        rollNo: document.getElementById("profileRoll").value.trim(),
         phone: document.getElementById("profilePhone").value.trim(),
         department: document.getElementById("profileDepartment").value.trim(),
         semester: document.getElementById("profileSemester").value.trim(),
