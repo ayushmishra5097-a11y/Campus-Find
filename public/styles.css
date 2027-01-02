@@ -1113,3 +1113,35 @@ html { scroll-padding-top: 80px; }
   .directory-nav label { font-size:0; gap:0; }
   .directory-nav .input { font-size:1rem; }
 }
+
+/* Super Admin activity */
+#logSearch { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:8px; }
+.log-entry {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr);
+  align-items:start; gap:16px; padding:18px 6px; border-top:1px solid var(--border);
+  font-size:.92rem; overflow-wrap:anywhere;
+}
+.log-entry small, .log-entry time { display:block; font-size:.82rem; color:var(--muted); }
+.log-entry h3 { font-size:1rem; margin-bottom:3px; }
+.log-entry .badge { margin-top:6px; text-transform:none; letter-spacing:0; }
+.log-entry p { white-space:pre-wrap; }
+#reasonDialog {
+  margin:auto; border:0; border-radius:18px; box-shadow:var(--shadow-md);
+  max-width:min(460px,94vw); color:var(--text); overflow-wrap:anywhere;
+}
+#reasonDialog::backdrop { background:#10232eb3; }
+#reasonDialog h2 { font-size:1.2rem; }
+#reasonDialog textarea { margin-top:6px; resize:vertical; }
+@media(max-width:920px) {
+  .tabs:has(#tabBtnLog:not(.hidden)) { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .tabs:has(#tabBtnLog:not(.hidden)) :is(#tabBtnAdmin,#tabBtnUsers,#tabBtnLog,.tab) {
+    grid-column:span 1; justify-content:center; padding-inline:2px;
+  }
+  .log-entry { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
+  .log-entry p { grid-column:1/-1; }
+}
+@media(max-width:560px) {
+  .log-entry { grid-template-columns:minmax(0,1fr); padding:15px 0; }
+  #logSearch { grid-template-columns:1fr 1fr; }
+  #logQuery { grid-column:1/-1; }
+}
