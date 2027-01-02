@@ -42,6 +42,7 @@ function bindEvents() {
   document.getElementById("profileBanner").insertAdjacentHTML("afterend",
     '<details class="panel-box" style="margin-bottom:16px"><summary id="inboxLabel">Notifications</summary><div id="inbox" class="stack-list"></div></details>');
   bindDirectory();
+  bindActivityLog();
   document.getElementById("backToTop").addEventListener("click", () => {
     document.getElementById("brandHomeLink").focus({preventScroll:true});
     window.scrollTo({top:0, left:0, behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"});
@@ -241,7 +242,13 @@ function renderAuthState() {
   document.getElementById("tabBtnAdmin").classList.toggle("hidden", !isAdmin);
 
   document.getElementById("tabBtnUsers").classList.toggle("hidden", !currentUser?.canManageUsers);
+  document.getElementById("tabBtnLog").classList.toggle("hidden", !currentUser?.canManageUsers);
   if (!currentUser?.canManageUsers) {
+    logRequest++;
+    directoryControl("logList").replaceChildren();
+    directoryControl("logQuery").value = "";
+    directoryControl("logCount").textContent = "";
+    if (document.querySelector("#tab-log.active")) switchTab("browse");
     directoryRequest++;
     clearTimeout(directoryTimer);
     document.getElementById("accountSearch").value = "";
@@ -554,6 +561,7 @@ async function logout() {
 }
 
 function clearSession() {
+  directoryControl("reasonDialog").close("cancel");
   reportFilter = "ALL";
   if (currentUser) {
     ++activityRequest;
@@ -654,7 +662,7 @@ async function loadStats(stats) {
 }
 
 function switchTab(name) {
-  if (name === "users" && !currentUser?.canManageUsers) return;
+  if (["users","log"].includes(name) && !currentUser?.canManageUsers) return;
   if (name === "admin" && (!currentUser || currentUser.role !== "ADMIN")) return;
   document.querySelectorAll(".tab").forEach(t => {
     const selected = t.dataset.tab === name;
@@ -667,6 +675,10 @@ function switchTab(name) {
   if (name === "activity") loadMyActivity().catch(e => showToast(e.message, "error"));
   if (name === "admin") loadAdminClaims();
   if (name === "users") loadDirectory(directoryPage);
+  if (name === "log") {
+    document.querySelectorAll("#toastContainer .toast-success").forEach(el => el.remove());
+    loadActivityLog(1);
+  }
 }
 
 let reportFilter = "ALL";
@@ -863,6 +875,83 @@ async function loadAdminClaims() {
 let directoryRequest = 0, directoryPage = 1, directoryTimer;
 const directoryControl = id => document.getElementById(id);
 
+let logRequest = 0, logPage = 1;
+const logTime = new Intl.DateTimeFormat("en-IN", {
+  dateStyle:"medium", timeStyle:"medium", timeZone:"Asia/Kolkata"
+});
+
+function bindActivityLog() {
+  directoryControl("logSearch").onsubmit = event => {
+    event.preventDefault();
+    loadActivityLog(1);
+  };
+  directoryControl("logReset").onclick = () => {
+    directoryControl("logQuery").value = "";
+    loadActivityLog(1);
+  };
+  directoryControl("logPrev").onclick = () => loadActivityLog(logPage - 1);
+  directoryControl("logNext").onclick = () => loadActivityLog(logPage + 1);
+}
+
+async function loadActivityLog(page) {
+  if (!currentUser?.canManageUsers) return;
+  const request = ++logRequest;
+  const list = directoryControl("logList"), count = directoryControl("logCount");
+  const prev = directoryControl("logPrev"), next = directoryControl("logNext");
+  prev.disabled = next.disabled = true;
+  list.replaceChildren();
+  count.textContent = "Loading activity…";
+  const params = new URLSearchParams({page, q:directoryControl("logQuery").value.trim()});
+  try {
+    const data = await apiFetch("/api/admin/activity?" + params);
+    if (request !== logRequest || !currentUser?.canManageUsers) return;
+    logPage = page;
+    prev.disabled = page <= 1;
+    next.disabled = !data.hasNext;
+    count.textContent = `Page ${page} · ${data.entries.length} shown`;
+    if (!data.entries.length) {
+      list.textContent = params.get("q") ? "No matching activity. Try another search." :
+        "No admin actions yet. New decisions will appear here.";
+      return;
+    }
+    list.innerHTML = data.entries.map(row => `
+      <article class="log-entry">
+        <div>
+          <h3>${escapeHtml(row.action)}</h3>
+          <small>${escapeHtml(row.target)}</small>
+          <span class="badge ${row.status === "Completed" ? "badge-returned" : row.status === "Failed" ? "badge-lost" : "badge-pending"}">${escapeHtml(row.status)}</span>
+        </div>
+        <div>
+          <strong>${escapeHtml(row.actor)}</strong>
+          <small>${escapeHtml(row.role)} · ${escapeHtml(row.actorId)}</small>
+          <time datetime="${escapeAttr(row.at)}">${logTime.format(new Date(row.at))} IST</time>
+        </div>
+        <p><small>Reason</small>${escapeHtml(row.reason)}</p>
+      </article>`).join("");
+  } catch (error) {
+    if (request === logRequest) count.textContent = error.message + " Use Reset to retry.";
+  }
+}
+
+// Keep internal reasons separate from the feedback sent to students.
+function askReason(title, context) {
+  const dialog = directoryControl("reasonDialog");
+  const input = directoryControl("actionReason");
+  directoryControl("reasonTitle").textContent = title;
+  directoryControl("reasonContext").textContent = context;
+  input.value = dialog.returnValue = "";
+  input.setCustomValidity("");
+  input.oninput = () => input.setCustomValidity(input.value.trim() ? "" : "Enter a reason.");
+  return new Promise(resolve => {
+    dialog.onclose = () => {
+      const reason = dialog.returnValue === "confirm" ? input.value.trim() : "";
+      input.value = "";
+      resolve(reason);
+    };
+    dialog.showModal();
+  });
+}
+
 function bindDirectory() {
   const search = directoryControl("accountSearch");
   const filter = directoryControl("accountFilter");
@@ -880,7 +969,7 @@ function bindDirectory() {
   directoryControl("usersPrev").onclick = () => loadDirectory(directoryPage - 1);
   directoryControl("usersNext").onclick = () => loadDirectory(directoryPage + 1);
   directoryControl("usersPage").onchange = event => loadDirectory(Number(event.target.value));
-  directoryControl("adminStudentsList").addEventListener("click", event => {
+  directoryControl("adminStudentsList").addEventListener("click", async event => {
     const button = event.target.closest("[data-access-id]");
     if (!button) return;
     const grant = button.dataset.grant === "true";
@@ -888,9 +977,8 @@ function bindDirectory() {
     const message = grant
       ? "Give " + email + " admin access to claims, proofs and reported posts? This does not verify their student record."
       : "Remove admin access from " + email + "? Their student account will remain.";
-    if (confirm(message + " They will be signed out.")) {
-      updateAccount(button, "/api/admin/access", {userId:button.dataset.accessId, action:grant ? "grant" : "revoke"});
-    }
+    const reason = await askReason(grant ? "Grant admin access" : "Remove admin access", message + " They will be signed out.");
+    if (reason) updateAccount(button, "/api/admin/access", {userId:button.dataset.accessId, action:grant ? "grant" : "revoke", reason});
   });
 }
 
@@ -991,7 +1079,7 @@ function renderAdminAbuse(reports) {
   `).join("");
 }
 
-function reviewStudentIdentity(button) {
+async function reviewStudentIdentity(button) {
   const id = button.dataset.id;
   const approve = button.dataset.approve === "true";
   const field = directoryControl("identity-note-" + id);
@@ -1002,15 +1090,20 @@ function reviewStudentIdentity(button) {
     return;
   }
   const email = button.closest("details").querySelector(".account-email").textContent;
-  if (!confirm((approve ? "Verify " : "Reject verification for ") + email + "?")) return;
-  updateAccount(button, `/api/admin/students/${encodeURIComponent(id)}/${approve ? "approve" : "reject"}`, {note});
+  const question = (approve ? "Verify " : "Reject verification for ") + email + "?";
+  if (note && !confirm(question)) return;
+  const reason = note || await askReason("Student verification", question);
+  if (!reason) return;
+  updateAccount(button, `/api/admin/students/${encodeURIComponent(id)}/${approve ? "approve" : "reject"}`, {note, reason});
 }
 
 window.resolveAbuseReport = async function (reportId) {
+  const reason = await askReason("Mark as reviewed", "Explain how you handled report " + reportId + ".");
+  if (!reason) return;
   try {
     await apiFetch(`/api/admin/abuse-reports/${encodeURIComponent(reportId)}/status`, {
       method: "POST",
-      body: JSON.stringify({ status: "REVIEWED" })
+      body: JSON.stringify({ status: "REVIEWED", reason })
     });
     showToast("Reported content marked as reviewed.", "success");
     await loadAdminClaims();
@@ -1121,6 +1214,10 @@ async function submitReport(e) {
       rewardNote: document.getElementById("reportRewardNote").value.trim(),
       imageDataUrl: reportImageDataUrl
     };
+    if (editingItemId && currentUser.role === "ADMIN") {
+      payload.reason = await askReason("Save report changes", "Explain the change to report " + editingItemId + ".");
+      if (!payload.reason) return;
+    }
     const url = editingItemId
       ? `/api/items/${encodeURIComponent(editingItemId)}`
       : "/api/items";
@@ -1321,9 +1418,11 @@ function renderDetailModal(data) {
   const delBtn = document.getElementById("btnDeleteItem");
   if (delBtn) {
     delBtn.addEventListener("click", async () => {
-      if (!confirm("Delete this post permanently?")) return;
+      const admin = currentUser.role === "ADMIN";
+      const reason = admin ? await askReason("Delete report", "Permanently delete " + item.title + "?") : "";
+      if (admin ? !reason : !confirm("Delete this post permanently?")) return;
       try {
-        await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        await apiFetch(`/api/items/${encodeURIComponent(item.id)}`, { method: "DELETE", body:JSON.stringify({reason}) });
         closeModal("detailModal");
         showToast("Post deleted.", "success");
         await refreshViews();
@@ -1362,9 +1461,13 @@ window.reviewClaim = async function (claimId, approve, box) {
   const note = noteEl ? noteEl.value.trim() : "";
   try {
     const action = approve ? "approve" : "reject";
+    const reason = currentUser.role === "ADMIN" && !note
+      ? await askReason(approve ? "Approve claim" : "Reject claim", "Explain your decision for " + claimId + ".")
+      : note;
+    if (currentUser.role === "ADMIN" && !reason) return;
     const res = await apiFetch(`/api/claims/${encodeURIComponent(claimId)}/${action}`, {
       method: "POST",
-      body: JSON.stringify({ note })
+      body: JSON.stringify({ note, reason })
     });
     showToast(res.message, "success");
     await refreshViews();
@@ -1376,6 +1479,10 @@ window.reviewClaim = async function (claimId, approve, box) {
 window.requestClaimInfo = async function (claimId, box) {
   const noteEl = box.querySelector("[data-note]");
   const note = noteEl?.value.trim() || "Please provide additional ownership details.";
+  if (currentUser.role === "ADMIN" && !noteEl?.value.trim()) {
+    noteEl?.focus();
+    return showToast("Tell the claimant what additional information you need.", "error");
+  }
   try {
     await apiFetch(`/api/claims/${encodeURIComponent(claimId)}/request-info`, {
       method: "POST",
@@ -1483,6 +1590,7 @@ function closeModal(id) {
 }
 
 document.addEventListener("keydown", event => {
+  if (directoryControl("reasonDialog").open) return;
   const modal = document.querySelector(".modal:not(.hidden)");
   if (!modal) return;
   if (event.key === "Escape") closeModal(modal.id);
