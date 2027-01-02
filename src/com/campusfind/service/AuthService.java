@@ -218,7 +218,9 @@ public class AuthService {
         }
 
         String fullName = requireNonBlank(SimpleJson.str(body, "fullName"), "Full name");
-        String rollNo = requireNonBlank(SimpleJson.str(body, "rollNo"), "Registration / Roll number");
+        String rollNo = SimpleJson.str(body, "rollNo").trim();
+        if (rollNo.isEmpty() && !Boolean.TRUE.equals(body.get("registrationPending")))
+            throw new ValidationException("Enter your roll number or mark registration as pending.");
         if (userRepo.findByRollNo(rollNo).isPresent()) {
             throw new ValidationException("Registration number '" + rollNo + "' is already registered.");
         }
@@ -238,7 +240,7 @@ public class AuthService {
         user.setEmail(email);
         user.setEmailVerified(true);
         user.setIdentityStatus(IdentityStatus.PENDING_REVIEW);
-        user.setIdentityNote(idCardPath.isBlank() ? "Upload your college ID in Profile Settings."
+        user.setIdentityNote(idCardPath.isBlank() ? "Upload your ID in Profile Settings or ask the Super Admin for manual review."
                 : "College ID submitted for admin review.");
         user.setRollNo(rollNo.toUpperCase());
         user.setDepartment(department);
@@ -267,7 +269,7 @@ public class AuthService {
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("token", token);
-        res.put("user", user.toPublicMap());
+        res.put("user", sessionView(user));
         res.put("message", "Welcome to CampusFind, " + user.getFullName() + "!");
         return res;
     }
@@ -323,7 +325,7 @@ public class AuthService {
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("token", token);
-        res.put("user", user.toPublicMap());
+        res.put("user", sessionView(user));
         res.put("message", "Signed in as " + user.getFullName() + ".");
         return res;
     }
@@ -364,20 +366,56 @@ public class AuthService {
         return ownerId != null && ownerId.equals(user.getId()) && user.isAdmin();
     }
 
-    public synchronized Map<String,Object> managementView(String token) {
-        boolean owner = isOwner(requireAdmin(token));
-        List<Map<String,Object>> accounts = userRepo.findAll().stream()
-                .filter(u -> !isOwner(u) && (owner || !u.isAdmin()))
-                .filter(u -> !isDisabledProductionDemoAccount(u.getEmail()))
-                .map(u -> u.isAdmin()
-                        ? Map.<String,Object>of("id", u.getId(), "email", u.getEmail(),
-                                "fullName", u.getFullName(), "rollNo", java.util.Objects.toString(u.getRollNo(), ""), "role", User.ROLE_ADMIN)
-                        : u.toPublicMap()).toList();
-        return Map.of("students", accounts, "canManageAdmins", owner);
+    public Map<String,Object> sessionView(User user) {
+        var view = user.toPublicMap();
+        view.put("canManageUsers", isOwner(user));
+        return view;
+    }
+
+    private void requireOwner(String token) {
+        if (!isOwner(requireAdmin(token))) throw new UnauthorizedException("Super Admin access required.");
+    }
+
+    public boolean canViewPrivateFile(User actor, String path) {
+        if (isOwner(actor) || path.equals(actor.getIdCardProofPath())) return true;
+        // Claim reviewers do not need access to other students' ID cards.
+        return !actor.isAdmin() || userRepo.findAll().stream().noneMatch(u -> path.equals(u.getIdCardProofPath()));
+    }
+
+    private static boolean missing(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private static boolean matches(String value, String query) {
+        return value != null && value.toLowerCase(java.util.Locale.ROOT).contains(query);
+    }
+
+    public synchronized Map<String,Object> managementView(String token, String search, String filter, int page) {
+        requireOwner(token);
+        String term = search.trim().toLowerCase(java.util.Locale.ROOT);
+        final int size = 12;
+        var accounts = userRepo.findAll().stream()
+                .filter(u -> !isOwner(u) && !isDisabledProductionDemoAccount(u.getEmail()))
+                .filter(u -> term.isEmpty() || matches(u.getFullName(), term) || matches(u.getEmail(), term)
+                        || matches(u.getRollNo(), term) || matches(u.getDepartment(), term))
+                .filter(u -> switch (filter) {
+                    case "ALL" -> true;
+                    case "ADMIN" -> u.isAdmin();
+                    case "MISSING" -> !u.isAdmin() && !u.isIdentityVerified()
+                            && (missing(u.getIdCardProofPath()) || missing(u.getRollNo()));
+                    default -> !u.isAdmin() && u.getIdentityStatus().name().equals(filter);
+                })
+                .toList();
+        int pages = Math.max(1, (accounts.size() + size - 1) / size);
+        int current = Math.min(pages, Math.max(1, page));
+        var rows = accounts.stream().skip((long)(current - 1) * size).limit(size)
+                .map(User::toPublicMap).toList();
+        return Map.of("students", rows, "canManageAdmins", true, "page", current,
+                "totalPages", pages, "total", accounts.size());
     }
 
     public synchronized void changeAdminAccess(String token, String id, String action) {
-        if (!isOwner(requireAdmin(token))) throw new UnauthorizedException("Super Admin access required.");
+        requireOwner(token);
         if (!"grant".equals(action) && !"revoke".equals(action))
             throw new ValidationException("Choose grant or revoke.");
         User target = userRepo.findById(id).orElseThrow(() -> new ItemNotFoundException("User not found."));
@@ -397,7 +435,12 @@ public class AuthService {
         }
     }
 
-    public User updateProfile(User currentUser, Map<String, Object> body) {
+    public synchronized User updateProfile(User currentUser, Map<String, Object> body) {
+        String roll = SimpleJson.str(body, "rollNo").trim();
+        if (!roll.isEmpty()) {
+            if (!missing(currentUser.getRollNo())) throw new ValidationException("Your roll number is already set.");
+            if (userRepo.findByRollNo(roll).isPresent()) throw new ValidationException("Roll number already registered.");
+        }
         String phone = SimpleJson.str(body, "phone");
         if (!phone.isEmpty()) currentUser.setPhone(phone);
         String sem = SimpleJson.str(body, "semester");
@@ -414,6 +457,7 @@ public class AuthService {
                 currentUser.setIdentityNote("Resubmitted college ID card for Admin review.");
             }
         }
+        if (!roll.isEmpty()) currentUser.setRollNo(roll.toUpperCase(java.util.Locale.ROOT));
         return userRepo.save(currentUser);
     }
 
@@ -429,12 +473,18 @@ public class AuthService {
                 .toList();
     }
 
-    public synchronized User reviewStudentIdentity(String userId, boolean approve, String note) {
+    public synchronized User reviewStudentIdentity(String token, String userId, boolean approve, String note) {
+        requireOwner(token);
         User student = userRepo.findById(userId)
                 .orElseThrow(() -> new ItemNotFoundException("Student not found: " + userId));
-        if (student.isAdmin()) throw new UnauthorizedException("Only student accounts can be reviewed.");
-        if (approve && (student.getIdCardProofPath() == null || student.getIdCardProofPath().isBlank()))
-            throw new ValidationException("A college ID photo is required before approval.");
+        if (student.isAdmin() || isDisabledProductionDemoAccount(student.getEmail()))
+            throw new UnauthorizedException("Only student accounts can be reviewed.");
+        if (student.isIdentityVerified()) throw new CampusFindException("This student is already verified.", 409);
+        if (approve && !student.isEmailVerified()) throw new ValidationException("Verify the account email first.");
+        if (approve && (missing(student.getIdCardProofPath()) || missing(student.getRollNo()))) {
+            if (missing(note)) throw new ValidationException("Describe how you confirmed this student’s identity.");
+            note = "Manual verification by Super Admin: " + note.trim();
+        }
         student.setIdentityStatus(approve ? IdentityStatus.VERIFIED : IdentityStatus.REJECTED);
         student.setIdentityNote(note != null ? note.trim() : "");
         userRepo.save(student);
@@ -442,9 +492,9 @@ public class AuthService {
         notificationService.notifyUser(
                 student.getId(),
                 "VERIFICATION",
-                approve ? "College ID Verified" : "College ID Needs Attention",
+                approve ? "Student status verified" : "College ID Needs Attention",
                 approve
-                        ? "Campus Admin approved your college identity credentials."
+                        ? "The Super Admin verified your student status."
                         : "Your college ID verification was declined. " + (note != null ? note : "Please update your ID photo in Profile."),
                 ""
         );
