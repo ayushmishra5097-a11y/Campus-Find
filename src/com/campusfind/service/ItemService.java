@@ -128,44 +128,27 @@ public class ItemService {
             throw new ValidationException("A returned item can no longer be edited.");
         }
 
-        String title = SimpleJson.str(body, "title");
-        if (!title.isBlank()) {
-            if (title.length() > 120) {
-                throw new ValidationException("Item name must be 120 characters or fewer.");
-            }
-            item.setTitle(title.trim());
-        }
+        // Validate before touching the live repository object.
+        String title = SimpleJson.str(body, "title").trim();
+        String description = SimpleJson.str(body, "description").trim();
+        String eventDate = SimpleJson.str(body, "eventDate");
+        if (title.length() > 120) throw new ValidationException("Item name must be 120 characters or fewer.");
+        if (description.length() > 1000) throw new ValidationException("Description must be 1000 characters or fewer.");
+        if (!eventDate.isBlank()) validateEventDate(eventDate);
+        String image = SimpleJson.str(body, "imageDataUrl");
+        if (!image.isBlank()) item.setImagePath(storageService.savePublicItemImage(image));
 
+        if (!title.isBlank()) item.setTitle(title);
+        if (!description.isBlank()) item.setDescription(description);
+        if (!eventDate.isBlank()) item.setEventDate(eventDate);
         String category = SimpleJson.str(body, "category");
         if (!category.isBlank()) item.setCategory(ItemCategory.fromString(category));
         String location = SimpleJson.str(body, "location");
         if (!location.isBlank()) item.setLocation(CampusLocation.fromString(location));
-
-        String locationDetail = SimpleJson.str(body, "locationDetail");
-        if (!locationDetail.isBlank()) item.setLocationDetail(locationDetail.trim());
-
-        String eventDate = SimpleJson.str(body, "eventDate");
-        if (!eventDate.isBlank()) {
-            validateEventDate(eventDate);
-            item.setEventDate(eventDate);
-        }
-
-        String description = SimpleJson.str(body, "description");
-        if (!description.isBlank()) {
-            if (description.length() > 1000) {
-                throw new ValidationException("Description must be 1000 characters or fewer.");
-            }
-            item.setDescription(description.trim());
-        }
-
-        item.setBrand(SimpleJson.str(body, "brand"));
-        item.setColor(SimpleJson.str(body, "color"));
-        item.setPrivateDetails(SimpleJson.str(body, "privateDetails"));
-
-        String imageDataUrl = SimpleJson.str(body, "imageDataUrl");
-        if (!imageDataUrl.isBlank()) {
-            item.setImagePath(storageService.savePublicItemImage(imageDataUrl));
-        }
+        if (body.containsKey("locationDetail")) item.setLocationDetail(SimpleJson.str(body, "locationDetail").trim());
+        if (body.containsKey("brand")) item.setBrand(SimpleJson.str(body, "brand"));
+        if (body.containsKey("color")) item.setColor(SimpleJson.str(body, "color"));
+        if (body.containsKey("privateDetails")) item.setPrivateDetails(SimpleJson.str(body, "privateDetails"));
 
         if ("FOUND".equals(item.getItemType())) {
             FoundItem found = (FoundItem) item;
@@ -278,7 +261,10 @@ public class ItemService {
         List<Item> all = itemRepo.findAll();
         long lostOpen = all.stream().filter(i -> "LOST".equals(i.getItemType()) && i.getStatus() != ItemStatus.RETURNED).count();
         long foundOpen = all.stream().filter(i -> "FOUND".equals(i.getItemType()) && i.getStatus() != ItemStatus.RETURNED).count();
-        long returned = all.stream().filter(i -> i.getStatus() == ItemStatus.RETURNED).count();
+        long returned = all.stream().filter(i -> i.getStatus() == ItemStatus.RETURNED)
+                .map(i -> i instanceof LostItem lost && !lost.getRecoveredVia().isBlank()
+                        ? lost.getRecoveredVia() : i.getId())
+                .distinct().count();
 
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("totalItems", all.size());

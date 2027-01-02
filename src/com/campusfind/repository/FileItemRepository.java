@@ -108,6 +108,7 @@ public class FileItemRepository implements Repository<Item> {
         } else {
             LostItem lost = new LostItem();
             lost.setRewardNote(SimpleJson.str(map, "rewardNote"));
+            lost.setRecoveredVia(SimpleJson.str(map, "recoveredVia"));
             item = lost;
         }
 

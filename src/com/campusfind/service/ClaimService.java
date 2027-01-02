@@ -8,6 +8,7 @@ import com.campusfind.model.Claim;
 import com.campusfind.model.ClaimStatus;
 import com.campusfind.model.Item;
 import com.campusfind.model.ItemStatus;
+import com.campusfind.model.LostItem;
 import com.campusfind.model.User;
 import com.campusfind.repository.FileClaimRepository;
 import com.campusfind.repository.FileItemRepository;
@@ -50,9 +51,12 @@ public class ClaimService {
         this.notificationService = notificationService;
     }
 
-    public Claim submitClaim(String itemId, Map<String, Object> body, User claimant) {
+    public synchronized Claim submitClaim(String itemId, Map<String, Object> body, User claimant) {
         Item item = itemService.getById(itemId);
 
+        if (claimRepo.findByItemId(itemId).stream().anyMatch(c -> c.getStatus() == ClaimStatus.AWAITING_HANDOVER)) {
+            throw new InvalidClaimException("This item is awaiting handover.");
+        }
         if (item.getStatus() == ItemStatus.RETURNED) {
             throw new InvalidClaimException("This item has already been returned to its owner.");
         }
@@ -105,7 +109,7 @@ public class ClaimService {
         return claim;
     }
 
-    public Claim addMoreEvidence(String claimId, Map<String, Object> body, User claimant) {
+    public synchronized Claim addMoreEvidence(String claimId, Map<String, Object> body, User claimant) {
         Claim claim = claimRepo.findById(claimId)
                 .orElseThrow(() -> new ItemNotFoundException("Claim not found: " + claimId));
         if (!claimant.getId().equals(claim.getClaimantUserId())) {
@@ -134,12 +138,19 @@ public class ClaimService {
         return claim;
     }
 
-    public Claim reviewClaim(String claimId, User reviewer, String action, String note) {
+    public synchronized Claim reviewClaim(String claimId, User reviewer, String action, String note) {
         Claim claim = claimRepo.findById(claimId)
                 .orElseThrow(() -> new ItemNotFoundException("Claim not found: " + claimId));
         Item item = itemService.getById(claim.getItemId());
         itemService.verifyAuthorized(item, reviewer);
 
+        if (reviewer.getId().equals(claim.getClaimantUserId())) {
+            throw new UnauthorizedException("A different reviewer must review your claim.");
+        }
+        if ("approve".equals(action) && claimRepo.findByItemId(item.getId()).stream()
+                .anyMatch(c -> c.getStatus() == ClaimStatus.AWAITING_HANDOVER)) {
+            throw new InvalidClaimException("Another claim is already awaiting handover.");
+        }
         if (claim.getStatus() != ClaimStatus.PENDING && claim.getStatus() != ClaimStatus.MORE_INFO_REQUESTED) {
             throw new InvalidClaimException("This claim cannot be reviewed in status: " + claim.getStatus().getLabel());
         }
@@ -170,8 +181,8 @@ public class ClaimService {
                 notificationService.notifyUser(
                         claim.getClaimantUserId(),
                         "HANDOVER",
-                        "Claim Approved — Handover Code: " + handoverCode,
-                        "Meet to collect '" + item.getTitle() + "' and share code " + handoverCode + " to confirm handover.",
+                        "Claim approved",
+                        "Open My Activity for the handover code for '" + item.getTitle() + "'. Share it only in person.",
                         item.getId()
                 );
             }
@@ -196,12 +207,15 @@ public class ClaimService {
      * Final step: Finder/Admin enters the 6-digit handover code provided by the claimant
      * at physical pickup. Only now is the item marked RETURNED!
      */
-    public Claim confirmHandover(String claimId, User confirmer, String code) {
+    public synchronized Claim confirmHandover(String claimId, User confirmer, String code) {
         Claim claim = claimRepo.findById(claimId)
                 .orElseThrow(() -> new ItemNotFoundException("Claim not found: " + claimId));
         Item item = itemService.getById(claim.getItemId());
         itemService.verifyAuthorized(item, confirmer);
 
+        if (confirmer.getId().equals(claim.getClaimantUserId())) {
+            throw new UnauthorizedException("Ask the reporter or another admin to confirm.");
+        }
         if (claim.getStatus() != ClaimStatus.AWAITING_HANDOVER) {
             throw new InvalidClaimException("Claim is not awaiting handover confirmation.");
         }
@@ -212,6 +226,7 @@ public class ClaimService {
         String now = Instant.now().toString();
         claim.setStatus(ClaimStatus.APPROVED);
         claim.setHandoverConfirmedAt(now);
+        claim.setHandoverCode("");
         claimRepo.save(claim);
 
         // Auto-reject competing active claims
@@ -235,6 +250,27 @@ public class ClaimService {
                 item.getId()
         );
         return claim;
+    }
+
+    // A similarity score alone must never close a report.
+    public synchronized void closeRecoveredReport(String claimId, String lostId, User user) {
+        Claim claim = claimRepo.findById(claimId)
+                .orElseThrow(() -> new ItemNotFoundException("Claim not found."));
+        Item lost = itemService.getById(lostId);
+        if (!user.getId().equals(claim.getClaimantUserId()) || !user.getId().equals(lost.getOwnerUserId())) {
+            throw new UnauthorizedException("Choose your own lost report.");
+        }
+        if (claim.getStatus() != ClaimStatus.APPROVED ||
+                !"FOUND".equals(itemService.getById(claim.getItemId()).getItemType()) ||
+                !"LOST".equals(lost.getItemType()) || lost.getStatus() != ItemStatus.OPEN) {
+            throw new InvalidClaimException("Choose an open lost report after a completed handover.");
+        }
+        boolean linked = itemService.findByOwner(user.getId()).stream()
+                .anyMatch(i -> i instanceof LostItem l && claim.getItemId().equals(l.getRecoveredVia()));
+        if (linked) throw new InvalidClaimException("This handover already has a linked report.");
+        ((LostItem) lost).setRecoveredVia(claim.getItemId());
+        lost.setStatus(ItemStatus.RETURNED);
+        itemRepo.save(lost);
     }
 
     public List<Claim> getClaimsForItem(String itemId) {

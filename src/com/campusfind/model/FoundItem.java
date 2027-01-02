@@ -46,10 +46,9 @@ public class FoundItem extends Item {
     @Override
     public Map<String, Object> toPublicMap(boolean includePrivateContact) {
         // Hide finder phone/email until claim approval unless caller is authorized.
-        boolean showContact = includePrivateContact || getStatus() == ItemStatus.RETURNED;
-        Map<String, Object> map = super.toPublicMap(showContact);
+        Map<String, Object> map = super.toPublicMap(includePrivateContact);
         map.put("verificationQuestion", verificationQuestion != null ? verificationQuestion : "");
-        map.put("pickupLocation", pickupLocation != null ? pickupLocation : "");
+        map.put("pickupLocation", includePrivateContact && pickupLocation != null ? pickupLocation : "");
         map.put("rewardNote", "");
         return map;
     }

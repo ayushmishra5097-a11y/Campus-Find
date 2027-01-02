@@ -1,6 +1,7 @@
 package com.campusfind.service;
 
 import com.campusfind.model.Item;
+import com.campusfind.model.CampusLocation;
 import com.campusfind.model.ItemStatus;
 import com.campusfind.model.MatchSuggestion;
 import com.campusfind.repository.FileItemRepository;
@@ -8,6 +9,8 @@ import com.campusfind.repository.FileItemRepository;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Set;
 
@@ -44,10 +47,15 @@ public class MatchingService {
                 .filter(i -> "FOUND".equals(i.getItemType()) && i.getStatus() != ItemStatus.RETURNED)
                 .toList();
 
+        // Request-scoped so edits are reflected immediately, even after a photo or title change.
+        Map<String, Set<String>> terms = new HashMap<>();
+        for (Item item : all) {
+            if (item.getStatus() != ItemStatus.RETURNED) terms.put(item.getId(), keywords(item));
+        }
         List<MatchSuggestion> suggestions = new ArrayList<>();
         for (Item lost : lostItems) {
             for (Item found : foundItems) {
-                MatchSuggestion match = scorePair(lost, found);
+                MatchSuggestion match = scorePair(lost, found, terms.get(lost.getId()), terms.get(found.getId()));
                 if (match.getScore() >= minScore) {
                     suggestions.add(match);
                 }
@@ -58,18 +66,25 @@ public class MatchingService {
     }
 
     public List<MatchSuggestion> findMatchesForItem(Item target) {
+        if (target.getStatus() == ItemStatus.RETURNED) return List.of();
+        Set<String> targetTerms = keywords(target);
         boolean targetIsLost = "LOST".equals(target.getItemType());
         return itemRepo.findAll().stream()
                 .filter(other -> other.getStatus() != ItemStatus.RETURNED)
                 .filter(other -> targetIsLost ? "FOUND".equals(other.getItemType()) : "LOST".equals(other.getItemType()))
-                .map(other -> targetIsLost ? scorePair(target, other) : scorePair(other, target))
-                .filter(m -> m.getScore() >= 35)
+                .map(other -> targetIsLost ? scorePair(target, other, targetTerms, keywords(other))
+                        : scorePair(other, target, keywords(other), targetTerms))
+                .filter(m -> m.getScore() > 35)
                 .sorted(Comparator.comparingInt(MatchSuggestion::getScore).reversed())
                 .limit(5)
                 .toList();
     }
 
-    private MatchSuggestion scorePair(Item lost, Item found) {
+    private Set<String> keywords(Item item) {
+        return tokenize(item.getTitle() + " " + item.getDescription() + " " + item.getLocationDetail());
+    }
+
+    private MatchSuggestion scorePair(Item lost, Item found, Set<String> lostTokens, Set<String> foundTokens) {
         int score = 0;
         List<String> reasons = new ArrayList<>();
 
@@ -78,13 +93,10 @@ public class MatchingService {
             reasons.add("Same category (" + lost.getCategory().getDisplayName() + ")");
         }
 
-        if (lost.getLocation() == found.getLocation()) {
+        if (lost.getLocation() != CampusLocation.OTHER && lost.getLocation() == found.getLocation()) {
             score += 25;
             reasons.add("Same area (" + lost.getLocation().getDisplayName() + ")");
         }
-
-        Set<String> lostTokens = tokenize(lost.getTitle() + " " + lost.getDescription() + " " + lost.getLocationDetail());
-        Set<String> foundTokens = tokenize(found.getTitle() + " " + found.getDescription() + " " + found.getLocationDetail());
 
         // Set intersection using retainAll
         Set<String> shared = new HashSet<>(lostTokens);
