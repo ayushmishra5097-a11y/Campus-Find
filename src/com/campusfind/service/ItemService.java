@@ -245,6 +245,14 @@ public class ItemService {
         }
     }
 
+    void setHidden(String id, boolean hidden) {
+        itemRepo.setHidden(id, hidden);
+    }
+
+    public java.util.Optional<Item> forModeration(String id) {
+        return itemRepo.forModeration(id);
+    }
+
     public Item getById(String id) {
         return itemRepo.findById(id)
                 .orElseThrow(() -> new ItemNotFoundException("Item not found: " + id));
