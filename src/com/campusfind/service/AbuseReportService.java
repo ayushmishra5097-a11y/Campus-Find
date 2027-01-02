@@ -22,14 +22,22 @@ public class AbuseReportService {
     public AbuseReportService(FileAbuseReportRepository abuseRepo, ItemService itemService) {
         this.abuseRepo = abuseRepo;
         this.itemService = itemService;
+        for (AbuseReport report : abuseRepo.findAll()) {
+            if ("HIDDEN".equals(report.getStatus())) itemService.setHidden(report.getItemId(), true);
+        }
     }
 
-    public AbuseReport submit(String itemId, Map<String, Object> body, User reporter) {
+    public synchronized AbuseReport submit(String itemId, Map<String, Object> body, User reporter) {
         Item item = itemService.getById(itemId);
         String reason = SimpleJson.str(body, "reason");
         if (reason.isEmpty()) {
             throw new ValidationException("Please select a reason for reporting this listing.");
         }
+        String details = SimpleJson.str(body, "details");
+        if (reason.length() > 300 || details.length() > 600)
+            throw new ValidationException("Shorten the reason or details before submitting.");
+        if ("Other".equalsIgnoreCase(reason) && details.isBlank())
+            throw new ValidationException("Please explain what is wrong with this post.");
         AbuseReport report = new AbuseReport();
         report.setId(abuseRepo.nextId());
         report.setItemId(item.getId());
@@ -37,7 +45,7 @@ public class AbuseReportService {
         report.setReporterUserId(reporter.getId());
         report.setReporterName(reporter.getFullName() + " (" + reporter.getRollNo() + ")");
         report.setReason(reason);
-        report.setDetails(SimpleJson.str(body, "details"));
+        report.setDetails(details);
         report.setStatus("OPEN");
         report.setCreatedAt(Instant.now().toString());
         return abuseRepo.save(report);
@@ -47,13 +55,33 @@ public class AbuseReportService {
         return abuseRepo.findAll();
     }
 
-    public AbuseReport updateStatus(String reportId, String status) {
-        AbuseReport r = abuseRepo.findById(reportId)
-                .orElseThrow(() -> new ItemNotFoundException("Abuse report not found: " + reportId));
-        if (!"REVIEWED".equalsIgnoreCase(status) && !"DISMISSED".equalsIgnoreCase(status)) {
-            throw new ValidationException("Status must be REVIEWED or DISMISSED.");
+    public AbuseReport get(String id) {
+        return abuseRepo.findById(id)
+                .orElseThrow(() -> new ItemNotFoundException("Complaint not found."));
+    }
+
+    public synchronized AbuseReport updateStatus(String reportId, String status) {
+        AbuseReport report = get(reportId);
+        String before = report.getStatus();
+        boolean restore = "RESTORED".equals(status);
+        if (!java.util.Set.of("REVIEWED", "DISMISSED", "HIDDEN", "RESTORED").contains(status))
+            throw new ValidationException("Choose a valid complaint decision.");
+        if (!(restore ? "HIDDEN" : "OPEN").equals(before))
+            throw new ValidationException("This complaint changed. Refresh the review center.");
+        if ("HIDDEN".equals(status)) {
+            Item item = itemService.getById(report.getItemId());
+            if (item.getStatus() == com.campusfind.model.ItemStatus.CLAIM_PENDING)
+                throw new ValidationException("Resolve active ownership claims first.");
         }
-        r.setStatus(status.toUpperCase());
-        return abuseRepo.save(r);
+        report.setStatus(status);
+        try {
+            abuseRepo.save(report);
+        } catch (RuntimeException failure) {
+            report.setStatus(before);
+            throw failure;
+        }
+        if (restore || "HIDDEN".equals(status))
+            itemService.setHidden(report.getItemId(), !restore);
+        return report;
     }
 }
