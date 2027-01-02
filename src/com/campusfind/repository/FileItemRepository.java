@@ -28,6 +28,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class FileItemRepository implements Repository<Item> {
     private final Path storageFile;
     private final Map<String, Item> store = new ConcurrentHashMap<>();
+    // The complaint store owns visibility. Never drop hidden rows during a snapshot.
+    private final java.util.Set<String> hidden = ConcurrentHashMap.newKeySet();
+
+    public void setHidden(String id, boolean hide) {
+        if (hide) hidden.add(id);
+        else hidden.remove(id);
+    }
+
+    public Optional<Item> forModeration(String id) {
+        return Optional.ofNullable(store.get(id));
+    }
+
     private final AtomicInteger idSequence = new AtomicInteger(100);
 
     public FileItemRepository(Path storageFile) {
@@ -48,13 +60,14 @@ public class FileItemRepository implements Repository<Item> {
 
     @Override
     public Optional<Item> findById(String id) {
-        if (id == null) return Optional.empty();
+        if (id == null || hidden.contains(id)) return Optional.empty();
         return Optional.ofNullable(store.get(id));
     }
 
     @Override
     public List<Item> findAll() {
         List<Item> list = new ArrayList<>(store.values());
+        list.removeIf(item -> hidden.contains(item.getId()));
         list.sort(Comparator.comparing(Item::getCreatedAt, Comparator.nullsLast(String::compareTo)).reversed());
         return list;
     }
@@ -138,7 +151,7 @@ public class FileItemRepository implements Repository<Item> {
 
     private void persistToDisk() {
         List<Map<String, Object>> serialized = new ArrayList<>();
-        for (Item item : findAll()) {
+        for (Item item : store.values()) {
             serialized.add(item.toStorageMap());
         }
         JsonFileStore.writeListAtomic(storageFile, serialized);

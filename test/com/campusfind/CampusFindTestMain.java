@@ -7,6 +7,8 @@ import com.campusfind.repository.FileNotificationRepository;
 import com.campusfind.service.NotificationService;
 import com.campusfind.service.EmailService;
 import com.campusfind.service.ItemService;
+import com.campusfind.service.AbuseReportService;
+import com.campusfind.repository.FileAbuseReportRepository;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import com.campusfind.model.FoundItem;
@@ -42,6 +44,7 @@ public class CampusFindTestMain {
         testPasswordHashing();
         testMatchingAlgorithm();
         testAlertsAndDuplicates();
+        testReviewCenter();
         testJsonRoundTrip();
         testImageContentValidation();
         testPostgresUrlNormalization();
@@ -55,6 +58,52 @@ public class CampusFindTestMain {
         check(hash.startsWith("pbkdf2$"), "new password hashes must use PBKDF2");
         check(SecurityUtil.verify("student123", salt, hash), "correct password must verify");
         check(!SecurityUtil.verify("wrong-password", salt, hash), "wrong password must be rejected");
+    }
+
+    private static void testReviewCenter() throws Exception {
+        Path dir = Files.createTempDirectory("campusfind-review");
+        var items = new FileItemRepository(dir.resolve("items.json"));
+        var reports = new FileAbuseReportRepository(dir.resolve("abuse_reports.json"));
+        var service = new AbuseReportService(reports, new ItemService(items, null, null, null));
+        User reporter = new User();
+        reporter.setId("test");
+        LostItem item = new LostItem();
+        item.setId("LST-301");
+        item.setTitle("Lab notebook");
+        item.setLocation(CampusLocation.LIBRARY);
+        item.setCategory(ItemCategory.BOOKS);
+        item.setStatus(com.campusfind.model.ItemStatus.OPEN);
+        items.save(item);
+        try {
+            service.submit(item.getId(), Map.of("reason","Other","details"," "), reporter);
+            throw new AssertionError("Blank explanation accepted");
+        } catch (ValidationException expected) {
+            check(service.listAll().isEmpty(), "Other requires details");
+        }
+        var complaint = service.submit(item.getId(), Map.of("reason","Spam or advertisement"), reporter);
+        item.setStatus(com.campusfind.model.ItemStatus.CLAIM_PENDING);
+        try {
+            service.updateStatus(complaint.getId(), "HIDDEN");
+            throw new AssertionError("Active claim hidden");
+        } catch (ValidationException expected) {
+            check(complaint.getStatus().equals("OPEN"), "claim protects listing");
+        }
+        item.setStatus(com.campusfind.model.ItemStatus.OPEN);
+        service.updateStatus(complaint.getId(), "HIDDEN");
+        check(items.findAll().isEmpty() && items.findById(item.getId()).isEmpty(), "hidden from search and details");
+        items.save(item);
+        var reloaded = new FileItemRepository(dir.resolve("items.json"));
+        var restarted = new AbuseReportService(new FileAbuseReportRepository(dir.resolve("abuse_reports.json")),
+                new ItemService(reloaded, null, null, null));
+        check(reloaded.findAll().isEmpty(), "hidden state survives restart");
+        restarted.updateStatus(complaint.getId(), "RESTORED");
+        check(reloaded.findById(item.getId()).orElseThrow().getTitle().equals(item.getTitle()), "original listing preserved");
+        try {
+            restarted.updateStatus(complaint.getId(), "DISMISSED");
+            throw new AssertionError("Stale dismissal accepted");
+        } catch (ValidationException expected) {
+            check(restarted.get(complaint.getId()).getStatus().equals("RESTORED"), "stale decisions blocked");
+        }
     }
 
     private static void testAlertsAndDuplicates() throws Exception {

@@ -282,7 +282,7 @@
         Matches <span class="tab-badge" id="matchBadge">0</span>
       </button>
       <button class="tab" data-tab="activity" role="tab" aria-selected="false" aria-controls="tab-activity"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 2-6L3 9m0-6v6h6m3-2v6l4 2"/></svg>My activity<span class="tab-badge hidden" aria-label="ID needs attention" id="idAlert">!</span></button>
-      <button class="tab hidden" id="tabBtnAdmin" data-tab="admin" role="tab" aria-selected="false" aria-controls="tab-admin"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l9 4v5q-1 8-9 11-8-3-9-11V6zM8 12l3 3 5-6"/></svg>Admin review</button>
+      <button class="tab hidden" id="tabBtnAdmin" data-tab="admin" role="tab" aria-selected="false" aria-controls="tab-admin"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l9 4v5q-1 8-9 11-8-3-9-11V6zM8 12l3 3 5-6"/></svg>Review Center</button>
       <button class="tab hidden" id="tabBtnUsers" data-tab="users" role="tab" aria-selected="false" aria-controls="tab-users">
         <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2q0-5 7-5t7 5v2M16 4q7 4 0 8m2 3q4 1 4 6"/></svg>
         Users
@@ -390,17 +390,38 @@
       </div>
     </section>
 
-    <!-- Tab: Admin Claims Review -->
-    <section id="tab-admin" role="tabpanel" class="tab-panel">
-      <div class="section-intro">
-        <h2>Claim review</h2>
-        <p>Check ownership proof and manage handovers and reported posts.</p>
+    <section id="tab-admin" role="tabpanel" class="tab-panel" aria-labelledby="tabBtnAdmin">
+      <div class="section-intro rc-heading">
+        <div><h2>Review Center</h2><p>Check ownership before a return or investigate a reported listing.</p></div>
+        <button class="btn btn-ghost btn-sm" id="rcRefresh">Refresh</button>
+      </div>
+      <div class="rc-queues" role="group" aria-label="Review type">
+        <button data-queue="claims" aria-pressed="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H5v16h14V5h-4M9 3h6v4H9zM8 14l3 3 5-6"/></svg>
+          <span>Ownership claims<small>Active claims · Check proof and confirm returns</small></span>
+          <b id="rcClaims">–</b>
+        </button>
+        <button data-queue="flags" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4q4-3 8 0t7 0v10q-4 3-8 0t-7 0"/></svg>
+          <span>Reported listings<small>Open complaints · Investigate reported posts</small></span>
+          <b id="rcFlags">–</b>
+        </button>
+      </div>
+      <div class="rc-tools">
+        <label>Search<input id="rcQuery" class="input" type="search" placeholder="Item, ID, name or location"></label>
+        <label>Cases<select id="rcScope" class="input"><option value="active">Active</option><option value="closed">Resolved</option><option value="demo">Demo examples</option></select></label>
+        <label>Status<select id="rcStatus" class="input"></select></label>
+        <button id="rcReset" class="btn btn-ghost">Reset</button>
+      </div>
+      <div class="rc-summary"><p id="rcCount" role="status" tabindex="-1">Loading cases…</p>
+        <nav aria-label="Review pages" id="rcPages" class="hidden">
+          <button id="rcPrev" class="btn btn-ghost btn-sm">Previous</button>
+          <button id="rcNext" class="btn btn-ghost btn-sm">Next</button>
+        </nav>
       </div>
       <div id="adminClaimsList" class="stack-list"></div>
-      <div class="panel-box" style="margin-top:18px">
-        <h3>Reported content</h3>
-        <div id="adminAbuseList" class="stack-list"></div>
-      </div>
+      <div id="adminAbuseList" class="stack-list"></div>
+      <p id="rcEmpty" class="empty-state hidden"></p>
     </section>
 
     <section id="tab-users" role="tabpanel" class="tab-panel" aria-labelledby="tabBtnUsers">
@@ -455,6 +476,29 @@
       </div>
     </section>
   </main>
+
+  <dialog id="flagDialog" aria-labelledby="flagTitle">
+    <form method="dialog" class="modal-body">
+      <h2 id="flagTitle">Report a listing</h2>
+      <p id="flagItem"></p>
+      <label class="form-group">What is wrong with this post?
+        <select id="flagCategory" class="input" required>
+          <option value="">Choose a reason</option>
+          <option>Fake or misleading listing</option><option>Duplicate report</option>
+          <option>Spam or advertisement</option><option>Fraud or money demand</option>
+          <option>Inappropriate content</option><option>Incorrect information</option><option>Other</option>
+        </select>
+      </label>
+      <label class="form-group"><span id="flagLabel">Details (optional)</span>
+        <textarea id="flagDetails" class="input" rows="3" maxlength="600" placeholder="Explain what happened. Leave out private information."></textarea>
+      </label>
+      <p class="modal-subtitle">Admins will see your name and complaint. Your complaint is private.</p>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" formnovalidate value="cancel">Cancel</button>
+        <button class="btn btn-primary" value="send">Send complaint</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="reasonDialog" aria-labelledby="reasonTitle">
     <form method="dialog" class="modal-body">
