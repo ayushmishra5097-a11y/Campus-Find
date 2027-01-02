@@ -190,7 +190,7 @@ public class ApiHandler implements HttpHandler {
             if ("GET".equals(method) && "/api/notifications".equals(path)) {
                 User user = authService.requireUser(token);
                 List<Map<String, Object>> list = notificationService.getForUser(user.getId()).stream()
-                        .map(Notification::toMap)
+                        .map(this::notificationView)
                         .toList();
                 sendJson(exchange, 200, Map.of(
                         "notifications", list,
@@ -208,7 +208,7 @@ public class ApiHandler implements HttpHandler {
                 User user = authService.requireUser(token);
                 String id = path.substring("/api/notifications/".length(), path.length() - "/read".length());
                 Notification n = notificationService.markRead(id, user);
-                sendJson(exchange, 200, Map.of("notification", n.toMap()));
+                sendJson(exchange, 200, Map.of("notification", notificationView(n)));
                 return;
             }
 
@@ -236,11 +236,12 @@ public class ApiHandler implements HttpHandler {
                             return view;
                         })
                         .toList();
-                List<Map<String, Object>> incomingClaims = claimService.getClaimsOnItemsOwnedBy(user.getId()).stream()
+                List<Map<String, Object>> incomingClaims = !user.isIdentityVerified() ? List.of() : claimService.getClaimsOnItemsOwnedBy(user.getId()).stream()
                         .map(c -> claimView(c, user))
                         .toList();
 
                 Map<String, Object> res = new LinkedHashMap<>();
+                res.put("user", user.toPublicMap());
                 res.put("myItems", myItems);
                 res.put("myClaims", myClaims);
                 res.put("incomingClaims", incomingClaims);
@@ -290,10 +291,11 @@ public class ApiHandler implements HttpHandler {
                         Item item = itemService.getById(itemId);
                         boolean authorized = itemService.isOwnerOrAdmin(item, user);
                         List<Map<String, Object>> claims = claimService.getClaimsForItem(itemId).stream()
-                                .filter(c -> authorized || user.getId().equals(c.getClaimantUserId()))
+                                .filter(c -> (authorized && user.isIdentityVerified()) || user.getId().equals(c.getClaimantUserId()))
                                 .map(c -> claimView(c, user))
                                 .toList();
-                        boolean approvedClaimant = claims.stream()
+                        boolean approvedClaimant = user.isIdentityVerified() && claims.stream()
+                                .filter(c -> Boolean.TRUE.equals(c.get("participantsVerified")))
                                 .anyMatch(c -> user.getId().equals(String.valueOf(c.get("claimantUserId")))
                                         && ("AWAITING_HANDOVER".equals(c.get("status")) || "APPROVED".equals(c.get("status"))));
                         List<Map<String, Object>> matches = matchingService.findMatchesForItem(item).stream()
@@ -310,6 +312,7 @@ public class ApiHandler implements HttpHandler {
                         payload.put("item", details);
                         payload.put("awaitingPickup", claimService.getClaimsForItem(itemId).stream()
                                 .anyMatch(c -> c.getStatus() == ClaimStatus.AWAITING_HANDOVER));
+                        payload.put("canClaim", user.isIdentityVerified());
                         payload.put("authorized", authorized);
                         payload.put("isOwner", user.getId().equals(item.getOwnerUserId()));
                         payload.put("claims", claims);
@@ -463,13 +466,26 @@ public class ApiHandler implements HttpHandler {
         }
     }
 
+    private Map<String, Object> notificationView(Notification notification) {
+        var view = notification.toMap();
+        // Older notifications included a code in plain text. Display codes only on eligible claims.
+        if ("HANDOVER".equals(notification.getType()) && notification.getTitle() != null
+                && notification.getTitle().toLowerCase(java.util.Locale.ROOT).contains("handover code")) {
+            view.put("title", "Claim approved");
+            view.put("message", "Check the current handover status in My Activity.");
+        }
+        return view;
+    }
+
     // Storage retains the complete claim. Only the claimant and reviewers receive a view.
-    private static Map<String, Object> claimView(Claim claim, User viewer) {
+    private Map<String, Object> claimView(Claim claim, User viewer) {
         var view = claim.toPublicMap(true);
         boolean mine = viewer.getId().equals(claim.getClaimantUserId());
         boolean waiting = claim.getStatus() == ClaimStatus.AWAITING_HANDOVER;
-        if (!mine || !waiting) view.remove("handoverCode");
-        if (!waiting && claim.getStatus() != ClaimStatus.APPROVED) {
+        boolean ready = viewer.isIdentityVerified() && claimService.participantsVerified(claim);
+        view.put("participantsVerified", ready);
+        if (!ready || !mine || !waiting) view.remove("handoverCode");
+        if (!ready || (!waiting && claim.getStatus() != ClaimStatus.APPROVED)) {
             view.remove("claimantEmail");
             view.remove("claimantPhone");
         }
