@@ -141,6 +141,11 @@ public class MatchingService {
         return pairs(target).stream().map(Pair::suggestion).toList();
     }
 
+    String partnerId(Item target) {
+        return pairs(target).stream().map(p -> target.getId().equals(p.lost().item().getId())
+                ? p.found().item().getId() : p.lost().item().getId()).findFirst().orElse(null);
+    }
+
     public void notifyMatch(Item saved, NotificationService notifications) {
         for (Pair p : pairs(saved)) {
             for (Item report : List.of(p.lost().item(),p.found().item())) {
