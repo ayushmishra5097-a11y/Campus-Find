@@ -124,6 +124,17 @@ function bindEvents() {
   // Dashboard tabs
   document.querySelectorAll(".tab").forEach(btn => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    btn.addEventListener("keydown", event => {
+      const tabs = [...document.querySelectorAll(".tab:not(.hidden)")];
+      const index = tabs.indexOf(btn);
+      const targets = {ArrowLeft:(index + tabs.length - 1) % tabs.length,
+        ArrowRight:(index + 1) % tabs.length, Home:0, End:tabs.length - 1};
+      const next = tabs[targets[event.key]];
+      if (!next) return;
+      event.preventDefault();
+      next.focus();
+      next.click();
+    });
   });
 
   // Report buttons
@@ -142,8 +153,20 @@ function bindEvents() {
     } catch (err) { showToast(err.message, "error"); e.target.value = ""; }
   });
 
+  const toggle = document.getElementById("moreFilters");
+  toggle.addEventListener("click", () => {
+    const hidden = document.getElementById("extraFilters").classList.toggle("hidden");
+    toggle.setAttribute("aria-expanded", String(!hidden));
+  });
+  document.querySelectorAll("[data-kind]").forEach(button => {
+    button.addEventListener("click", () => {
+      reportFilter = button.dataset.kind;
+      loadItems().catch(e => showToast(e.message, "error"));
+    });
+  });
+
   // Filters
-  ["searchInput", "filterType", "filterStatus", "filterCategory", "filterLocation"].forEach(id => {
+  ["searchInput", "filterStatus", "filterCategory", "filterLocation"].forEach(id => {
     const el = document.getElementById(id);
     if (id === "searchInput") {
       let searchTimer;
@@ -155,7 +178,7 @@ function bindEvents() {
   });
   document.getElementById("btnClearFilters").addEventListener("click", () => {
     document.getElementById("searchInput").value = "";
-    document.getElementById("filterType").value = "ALL";
+    reportFilter = "ALL";
     document.getElementById("filterStatus").value = "ALL";
     document.getElementById("filterCategory").value = "ALL";
     document.getElementById("filterLocation").value = "ALL";
@@ -506,10 +529,11 @@ async function logout() {
 }
 
 function clearSession() {
+  reportFilter = "ALL";
   if (currentUser) {
     ++activityRequest;
     document.getElementById("searchInput").value = "";
-    for (const id of ["filterType","filterCategory","filterLocation","filterStatus"]) document.getElementById(id).value = "ALL";
+    for (const id of ["filterCategory","filterLocation","filterStatus"]) document.getElementById(id).value = "ALL";
     ++itemRequest;
     activeDetailItemId = null;
     for (const id of ["inbox","myClaimsList","incomingClaimsList","myItemsList","profileBanner","itemsGrid","pages","detailBody","matchesList"]) {
@@ -542,7 +566,7 @@ async function loadMeta() {
 
 function populateSelect(id, options, includeAll, allLabel) {
   const select = document.getElementById(id);
-  select.innerHTML = includeAll ? `<option value="ALL">${escapeHtml(allLabel)}</option>` : "";
+  select.innerHTML = includeAll ? `<option value="ALL">${escapeHtml(allLabel)}</option>` : '<option value="">Choose one…</option>';
   options.forEach(opt => {
     const o = document.createElement("option");
     o.value = opt.value;
@@ -606,32 +630,74 @@ async function loadStats(stats) {
 
 function switchTab(name) {
   if (name === "admin" && (!currentUser || currentUser.role !== "ADMIN")) return;
-  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
+  document.querySelectorAll(".tab").forEach(t => {
+    const selected = t.dataset.tab === name;
+    t.classList.toggle("active", selected);
+    t.setAttribute("aria-selected", String(selected));
+    t.tabIndex = selected ? 0 : -1;
+  });
   document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + name));
   if (name === "matches") loadMatches().catch(e => showToast(e.message, "error"));
   if (name === "activity") loadMyActivity().catch(e => showToast(e.message, "error"));
   if (name === "admin") loadAdminClaims();
 }
 
+let reportFilter = "ALL";
 let itemRequest = 0;
 async function loadItems(page = 1) {
   const request = ++itemRequest;
   const params = new URLSearchParams({
     page: String(page),
-    type: document.getElementById("filterType").value,
+    type: reportFilter,
     status: document.getElementById("filterStatus").value,
     category: document.getElementById("filterCategory").value,
     location: document.getElementById("filterLocation").value,
     q: document.getElementById("searchInput").value.trim()
   });
 
-  const { items, page: current, totalPages } = await apiFetch(`/api/items?${params.toString()}`);
+  document.querySelectorAll("[data-kind]").forEach(b =>
+    b.setAttribute("aria-pressed", String(b.dataset.kind === reportFilter)));
+  const count = ["category","status","location"].filter(key => params.get(key) !== "ALL").length;
+  document.getElementById("filterCount").textContent = count ? ` (${count})` : "";
+  document.getElementById("btnClearFilters").classList.toggle("hidden",
+    !count && reportFilter === "ALL" && !params.get("q"));
+  const { items, page: current, totalPages, total } = await apiFetch(`/api/items?${params.toString()}`);
   if (request !== itemRequest || !currentUser) return;
+  document.getElementById("resultCount").textContent = `${total} ${total === 1 ? "report" : "reports"}`;
   renderItemGrid("itemsGrid", "emptyItems", items);
   document.getElementById("pages").innerHTML = totalPages > 1 ? `
     <button class="btn btn-ghost" data-action="page" data-page="${current-1}" ${current <= 1 ? "disabled" : ""}>Previous</button>
     <span aria-live="polite">${current} / ${totalPages}</span>
     <button class="btn btn-ghost" data-action="page" data-page="${current+1}" ${current >= totalPages ? "disabled" : ""}>Next</button>` : "";
+}
+
+const reportDate = new Intl.DateTimeFormat("en-IN", {day:"numeric", month:"short", year:"numeric"});
+function readableDate(value) {
+  const date = new Date(value + "T12:00:00");
+  return Number.isNaN(date.getTime()) ? escapeHtml(value) : reportDate.format(date);
+}
+
+// Drawings are category cues only. Uploaded photos always take priority.
+const drawings = {
+  wallet: '<rect x="8" y="24" width="94" height="70" rx="10" fill="#683c36"/><path d="M18 37l62-23 9 24" fill="#38817c"/><rect x="8" y="35" width="103" height="68" rx="10" fill="#bc6744"/><rect x="69" y="56" width="46" height="26" rx="8" fill="#824437"/><circle cx="82" cy="69" r="5" fill="#ffd69e"/>',
+  laptop: '<rect x="12" y="19" width="96" height="75" rx="7" fill="#203b52"/><rect x="18" y="25" width="84" height="59" rx="3" fill="#8bcfc8"/><path d="M18 80l28-35 19 18 12-13 25 30v4H18" fill="#529ea4"/><circle cx="83" cy="39" r="8" fill="#ffdd9a"/><path d="M1 90h118l-9 10H10z" fill="#71879c"/>',
+  bottle: '<rect x="43" y="5" width="34" height="19" rx="5" fill="#284361"/><path d="M47 24h26v9q13 9 13 21v48q0 10-10 10H44q-10 0-10-10V54q0-12 13-21Z" fill="#389db0"/><path d="M34 59h52v30H34z" fill="#e0f7ed"/><path d="M46 51v46" stroke="white" opacity=".5" stroke-width="6"/><path d="M61 64q-14 18 0 18t0-18" fill="#137487"/>',
+  earbuds: '<rect x="12" y="41" width="96" height="65" rx="25" fill="#32486a"/><rect x="14" y="38" width="92" height="36" rx="18" fill="#182940"/><path d="M37 38v25m46-25v25" stroke="#fafcff" stroke-width="13"/><g fill="white"><circle cx="42" cy="30" r="16"/><circle cx="78" cy="30" r="16"/></g><path d="M44 28h5m22 0h5" stroke="#354669" stroke-width="7"/><path d="M55 88h10" stroke="#83edd9" stroke-width="4"/>',
+  calculator: '<rect x="22" y="6" width="76" height="109" rx="10" fill="#324865"/><rect x="30" y="15" width="60" height="26" rx="4" fill="#c2e6dc"/><path d="M62 33h5m7 0h7" stroke="#496979" stroke-width="4"/>'+Array.from({length:16},(_,i)=>`<rect x="${31+i%4*15}" y="${49+Math.floor(i/4)*15}" width="12" height="11" rx="3" fill="${i%4===3?"#ff9766":"#f4f6fc"}"/>`).join("") ,
+  pass: '<rect x="6" y="25" width="108" height="79" rx="10" fill="white"/><path d="M6 45V35q0-10 10-10h88q10 0 10 10v10" fill="#1d857c"/><rect x="53" y="11" width="14" height="25" rx="4" fill="#284059"/><circle cx="33" cy="65" r="11" fill="#f6ae73"/><path d="M16 92q16-30 34 0" fill="#307b9c"/><path d="M60 62h38M60 75h27M60 88h33" stroke="#a1b6c6" stroke-width="5"/>'
+};
+
+function itemMedia(item) {
+  if (item.imagePath) return `<img src="${escapeAttr(item.imagePath)}" alt="${escapeAttr(item.title)}">`;
+  const art = /wallet|purse/i.test(item.title) ? drawings.wallet
+    : /laptop|macbook/i.test(item.title) ? drawings.laptop
+    : /bottle|flask/i.test(item.title) ? drawings.bottle
+    : /earbud|airdope|airpod/i.test(item.title) ? drawings.earbuds
+    : /calculator|casio/i.test(item.title) ? drawings.calculator
+    : item.category === "ID_CARDS" ? drawings.pass : null;
+  return `<div class="drawing" aria-hidden="true">${art
+    ? `<svg viewBox="0 0 120 120" stroke-linecap="round">${art}</svg>`
+    : CATEGORY_SVGS[item.category] || CATEGORY_SVGS.OTHER}</div>`;
 }
 
 function renderItemGrid(gridId, emptyId, items) {
@@ -647,26 +713,25 @@ function renderItemGrid(gridId, emptyId, items) {
   if (empty) empty.classList.add("hidden");
   grid.innerHTML = items.map(item => {
     const isLost = item.type === "LOST";
-    const media = item.imagePath
-      ? `<img src="${escapeAttr(item.imagePath)}" alt="${escapeAttr(item.title)}" />`
-      : `<div class="svg-placeholder">${CATEGORY_SVGS[item.category] || CATEGORY_SVGS.OTHER}</div>`;
-
     return `
       <article class="item-card" data-id="${escapeAttr(item.id)}">
-        <div class="card-media ${isLost ? "media-lost" : "media-found"}">
-          ${media}
+        <div class="card-media" data-category="${escapeAttr(item.category)}">
+          ${itemMedia(item)}
           <div class="badge-row">
-            <span class="badge ${isLost ? "badge-lost" : "badge-found"}">${escapeHtml(item.type)}</span>
-            <span class="badge ${statusBadgeClass(item.status)}">${escapeHtml(item.statusLabel)}</span>
+            <span class="badge ${isLost ? "badge-lost" : "badge-found"}">${item.type === "LOST" ? "Lost" : "Found"}</span>
           </div>
         </div>
         <div class="card-content">
-          <div class="card-title">${escapeHtml(item.title)}</div>
+          <div class="category-line">${escapeHtml(item.categoryLabel)}</div>
+          <h3 class="card-title">${escapeHtml(item.title)}</h3>
+          <div class="card-place">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+            ${escapeHtml(item.locationLabel)} · ${readableDate(item.eventDate)}
+          </div>
           <p class="card-desc">${escapeHtml(item.description)}</p>
           <div class="card-meta">
-            <span>Location: <b>${escapeHtml(item.locationLabel)}</b></span>
-            <span>Category: ${escapeHtml(item.categoryLabel)}</span>
-            <span>${escapeHtml(item.dateLabel)}: ${escapeHtml(item.eventDate)}</span>
+            <span class="badge ${statusBadgeClass(item.status)}">${escapeHtml(item.statusLabel)}</span>
+            <button class="quiet" aria-label="View details for ${escapeAttr(item.title)}">View details <span aria-hidden="true">→</span></button>
           </div>
         </div>
       </article>
@@ -927,18 +992,24 @@ function renderClaimList(containerId, claims, canReview, lost = []) {
 // ---------- Report Modal ----------
 function openReportModal(type, existingItem = null) {
   document.getElementById("reportForm").reset();
+  document.getElementById("reportExtras").open = !!existingItem;
   reportImageDataUrl = "";
   editingItemId = existingItem ? existingItem.id : null;
   document.getElementById("reportImagePreview").classList.add("hidden");
   document.getElementById("reportImagePreview").innerHTML = "";
   document.getElementById("reportType").value = type;
-  document.getElementById("reportDate").value = existingItem?.eventDate || new Date().toISOString().split("T")[0];
+  document.getElementById("reportDate").value = existingItem?.eventDate || new Date().toLocaleDateString("sv-SE");
 
   const isFound = type === "FOUND";
+  document.getElementById("reportDescription").placeholder = isFound
+    ? "Blue laptop charger with a black cable. Leave out the answer to your question."
+    : "Blue laptop charger with a black cable. Last seen on a study desk.";
   document.getElementById("reportModalTitle").textContent = editingItemId
     ? (isFound ? "Edit Found Item" : "Edit Lost Item")
     : (isFound ? "Report a Found Item" : "Report a Lost Item");
-  document.getElementById("reportSubtitle").textContent = `Posting as ${currentUser.fullName} (${currentUser.rollNo}) · ${currentUser.identityStatusLabel || "Student"}`;
+  document.getElementById("reportSubtitle").textContent = isFound
+    ? "Keep one detail secret so you can check who owns it. * Required"
+    : "Include the colour, brand and where you last saw it. * Required";
   document.getElementById("reportDateLabel").textContent = isFound ? "Date Found *" : "Date Lost *";
   document.getElementById("foundOnlyFields").classList.toggle("hidden", !isFound);
   document.getElementById("lostOnlyFields").classList.toggle("hidden", isFound);
@@ -1018,16 +1089,13 @@ function renderDetailModal(data) {
   document.getElementById("detailIdBadge").textContent = `${item.type} · ${item.id}`;
   document.getElementById("detailTitle").textContent = item.title;
 
-  const media = item.imagePath
-    ? `<img src="${escapeAttr(item.imagePath)}" alt="${escapeAttr(item.title)}" />`
-    : `<div class="svg-placeholder">${CATEGORY_SVGS[item.category] || CATEGORY_SVGS.OTHER}</div>`;
-
   const contactHtml = (item.reporterEmail || item.reporterPhone)
     ? `${escapeHtml(item.reporterEmail)}${item.reporterEmail && item.reporterPhone ? " • " : ""}${escapeHtml(item.reporterPhone)}`
     : `<em>Hidden for privacy until a claim is approved.</em>`;
 
+  const found = item.type === "FOUND";
   const verificationBlock = item.type === "FOUND" && item.verificationQuestion
-    ? `<div class="question-callout"><strong>Verification Question to Claim:</strong><br/>${escapeHtml(item.verificationQuestion)}</div>`
+    ? `<div class="question-callout"><strong>The finder asks</strong><br/>${escapeHtml(item.verificationQuestion)}</div>`
     : "";
 
   const matchesHtml = matches && matches.length > 0 ? `
@@ -1055,29 +1123,31 @@ function renderDetailModal(data) {
   if (item.status === "RETURNED") {
     claimBlock = `<div class="verified-chip">✓ This item has been verified and safely returned to its owner.</div>`;
   } else if (!data.canClaim) {
-    claimBlock = '<p class="highlight-box">College ID verification is required to submit or review claims and complete handovers. Open My Activity to check your status or upload your ID in Profile Settings.</p>';
+    claimBlock = `<div class="verify-step">An admin needs to verify your college ID before you can make or review a claim or hand over an item.
+      <button class="btn btn-primary" id="checkIdentity">Check my verification</button></div>`;
   } else if (claims.some(c => c.mine && ["PENDING","MORE_INFO_REQUESTED","AWAITING_HANDOVER"].includes(c.status))) {
     claimBlock = '<p class="verified-chip">Your claim is below. You can also track it in My Activity.</p>';
   } else if (data.awaitingPickup) {
     claimBlock = '<p class="verified-chip">Handover arranged. New claims are paused.</p>';
   } else if (!isOwner) {
     claimBlock = `
-      <hr class="divider" />
-      <h3 class="sub-heading">${item.type === "FOUND" ? "Claim This Item (Submit Ownership Proof)" : "Found This Item? Submit Details"}</h3>
-      ${verificationBlock}
-      <form id="claimForm" class="claim-box">
-        <p style="font-size:0.82rem;color:#475569;">Submitting as ${escapeHtml(currentUser.identityStatusLabel || "Student")} · <b>${escapeHtml(currentUser.fullName)} (${escapeHtml(currentUser.rollNo)})</b></p>
-        <div class="form-group">
-          <label for="proofAnswer">Ownership Proof / Answer *</label>
-          <textarea id="proofAnswer" class="input textarea" rows="3" required
-                    placeholder="Describe unique marks, serial number, wallpaper, receipt details, or answer the verification question..."></textarea>
-        </div>
-        <div class="form-group">
-          <label for="proofImage">Proof Photo (optional — bill, old photo, ID, etc.)</label>
-          <input type="file" id="proofImage" class="input" accept="image/jpeg,image/png,image/webp,image/gif" />
-        </div>
-        <div><button type="submit" class="btn btn-primary" id="btnSubmitClaim">Submit Ownership Proof</button></div>
-      </form>
+      <details class="claim-step">
+        <summary>${found ? "This is mine" : "I found this item"} <span aria-hidden="true">＋</span></summary>
+        <form id="claimForm" class="claim-box">
+          <p>${found ? "Tell the finder how to recognise your item." : "Send the owner a short description of what you found."} Track the reply in My Activity.</p>
+          ${verificationBlock}
+          <div class="form-group">
+            <label for="proofAnswer">${found ? "Your answer or proof of ownership" : "Where did you find it? What does it look like?"} *</label>
+            <textarea id="proofAnswer" class="input textarea" rows="3" required
+              placeholder="${found ? "For example, my initials are inside the cover." : "I found it near the library. It has a green cover."}"></textarea>
+          </div>
+          <div class="form-group">
+            <label for="proofImage">Supporting photo (optional)</label>
+            <input type="file" id="proofImage" class="input" accept="image/jpeg,image/png,image/webp,image/gif" />
+          </div>
+          <div><button type="submit" class="btn btn-primary" id="btnSubmitClaim">${found ? "Send claim" : "Send details"}</button></div>
+        </form>
+      </details>
     `;
   }
 
@@ -1111,34 +1181,40 @@ function renderDetailModal(data) {
 
   document.getElementById("detailBody").innerHTML = `
     <div class="detail-grid">
-      <div class="detail-img-wrap">${media}</div>
+      <div class="detail-img-wrap" data-category="${escapeAttr(item.category)}">${itemMedia(item)}</div>
       <div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-          <span class="badge ${item.type === "LOST" ? "badge-lost" : "badge-found"}">${escapeHtml(item.type)}</span>
+          <span class="badge ${item.type === "LOST" ? "badge-lost" : "badge-found"}">${item.type === "LOST" ? "Lost" : "Found"}</span>
           <span class="badge ${statusBadgeClass(item.status)}">${escapeHtml(item.statusLabel)}</span>
         </div>
         <p style="color:#334155;font-size:0.94rem;">${escapeHtml(item.description)}</p>
         <div class="detail-kv">
           <strong>Category:</strong><span>${escapeHtml(item.categoryLabel)}</span>
           <strong>Location:</strong><span>${escapeHtml(item.locationLabel)}${item.locationDetail ? " — " + escapeHtml(item.locationDetail) : ""}</span>
-          <strong>${escapeHtml(item.dateLabel)}:</strong><span>${escapeHtml(item.eventDate)}</span>
+          <strong>${escapeHtml(item.dateLabel)}:</strong><span>${readableDate(item.eventDate)}</span>
           ${item.pickupLocation ? `<strong>Kept at:</strong><span>${escapeHtml(item.pickupLocation)}</span>` : ""}
           ${item.rewardNote ? `<strong>Note/Reward:</strong><span>${escapeHtml(item.rewardNote)}</span>` : ""}
           <strong>Posted by:</strong><span>${escapeHtml(item.reporterName)} (${escapeHtml(item.reporterRollNo)})${item.reporterDepartment ? " · " + escapeHtml(item.reporterDepartment) : ""}</span>
           <strong>Contact:</strong><span>${contactHtml}</span>
         </div>
-        ${authorized ? `<div class="detail-actions">
-          ${item.status !== "RETURNED" ? `<button class="btn btn-ghost btn-sm" id="btnEditItem">Edit Post</button>` : ""}
-          <button class="btn btn-danger btn-sm" id="btnDeleteItem">Delete Post</button>
-        </div>` : `<div style="margin-top:12px;"><button class="btn btn-danger btn-sm" id="btnReportAbuse">Report Suspicious Content</button></div>`}
+        ${claimBlock}
       </div>
     </div>
+    ${claims.length || isOwner ? `<h3 class="sub-heading">Claims (${claims.length})</h3>
+      <div class="stack-list">${claimsHtml}</div>` : ""}
     ${matchesHtml}
-    ${claimBlock}
-    <hr class="divider" />
-    <h3 class="sub-heading">Ownership Claims (${claims.length})</h3>
-    <div class="stack-list">${claimsHtml}</div>
+    <div class="detail-actions">
+      ${authorized ? `${item.status !== "RETURNED" ? '<button class="btn btn-ghost btn-sm" id="btnEditItem">Edit post</button>' : ""}
+        <button class="btn btn-danger btn-sm" id="btnDeleteItem">Delete post</button>`
+        : '<button class="quiet" id="btnReportAbuse">Report a problem with this post</button>'}
+    </div>
   `;
+
+  document.getElementById("checkIdentity")?.addEventListener("click", () => {
+    closeModal("detailModal");
+    switchTab("activity");
+    document.getElementById("profileBanner").scrollIntoView();
+  });
 
   const proofInput = document.getElementById("proofImage");
   if (proofInput) {
@@ -1318,8 +1394,36 @@ function statusBadgeClass(status) {
   return "badge-open";
 }
 
-function openModal(id) { document.getElementById(id).classList.remove("hidden"); document.body.style.overflow = "hidden"; }
-function closeModal(id) { document.getElementById(id).classList.add("hidden"); document.body.style.overflow = ""; }
+let previousFocus;
+function openModal(id) {
+  const modal = document.getElementById(id);
+  if (modal.classList.contains("hidden")) previousFocus = document.activeElement;
+  modal.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  modal.querySelector(".modal-dialog").scrollTop = 0;
+  modal.querySelector(".modal-close").focus({preventScroll:true});
+}
+function closeModal(id) {
+  const modal = document.getElementById(id);
+  if (modal.classList.contains("hidden")) return;
+  modal.classList.add("hidden");
+  document.body.style.overflow = "";
+  previousFocus?.focus({preventScroll:true});
+}
+
+document.addEventListener("keydown", event => {
+  const modal = document.querySelector(".modal:not(.hidden)");
+  if (!modal) return;
+  if (event.key === "Escape") closeModal(modal.id);
+  if (event.key !== "Tab") return;
+  const controls = [...modal.querySelectorAll("button,input,textarea,select,summary,a[href]")]
+    .filter(el => !el.disabled && el.getClientRects().length);
+  const first = controls[0], last = controls.at(-1);
+  if (document.activeElement === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+});
 
 function showToast(message, type = "info") {
   const container = document.getElementById("toastContainer");
