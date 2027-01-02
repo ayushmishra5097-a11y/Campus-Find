@@ -379,7 +379,7 @@ public class AuthService {
                 .filter(u -> !isDisabledProductionDemoAccount(u.getEmail()))
                 .map(u -> u.isAdmin()
                         ? Map.<String,Object>of("id", u.getId(), "email", u.getEmail(),
-                                "fullName", u.getFullName(), "role", User.ROLE_ADMIN)
+                                "fullName", u.getFullName(), "rollNo", java.util.Objects.toString(u.getRollNo(), ""), "role", User.ROLE_ADMIN)
                         : u.toPublicMap()).toList();
         return Map.of("students", accounts, "canManageAdmins", owner);
     }
@@ -457,8 +457,8 @@ public class AuthService {
         return student;
     }
 
-    public long countRegisteredStudents() {
-        return userRepo.findAll().stream().filter(u -> !u.isAdmin()).count();
+    public long countVerifiedStudents() {
+        return userRepo.findAll().stream().filter(u -> !u.isAdmin() && u.isIdentityVerified()).count();
     }
 
     public boolean isInstitutionalEmail(String email) {
