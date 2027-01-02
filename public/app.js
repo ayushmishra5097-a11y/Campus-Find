@@ -42,6 +42,7 @@ function bindEvents() {
   document.getElementById("profileBanner").insertAdjacentHTML("afterend",
     '<details class="panel-box" style="margin-bottom:16px"><summary id="inboxLabel">Notifications</summary><div id="inbox" class="stack-list"></div></details>');
   bindDirectory();
+  bindCenter();
   bindActivityLog();
   document.getElementById("backToTop").addEventListener("click", () => {
     document.getElementById("brandHomeLink").focus({preventScroll:true});
@@ -85,7 +86,7 @@ function bindEvents() {
       case "close-lost": closeRecovered(button, box, id); break;
       case "open-item": openDetailModal(id); break;
       case "review-student": reviewStudentIdentity(button); break;
-      case "resolve-abuse": window.resolveAbuseReport(id); break;
+      case "resolve-abuse": window.resolveAbuseReport(button); break;
       case "review-claim": window.reviewClaim(id, button.dataset.approve === "true", box); break;
       case "request-claim-info": window.requestClaimInfo(id, box); break;
       case "confirm-handover": window.confirmHandover(id, box); break;
@@ -276,6 +277,11 @@ function renderAuthState() {
     document.getElementById("adminStudentsList").replaceChildren();
     document.getElementById("userCount").textContent = "";
     if (document.querySelector("#tab-users.active")) switchTab("browse");
+    adminRequest++;
+    center.claims = [];
+    center.flags = [];
+    center.queue = "claims";
+    resetCases();
     document.getElementById("adminClaimsList").replaceChildren();
     document.getElementById("adminAbuseList").replaceChildren();
     if (document.getElementById("tab-admin").classList.contains("active")) {
@@ -884,8 +890,9 @@ async function loadAdminClaims() {
       apiFetch("/api/admin/abuse-reports")
     ]);
     if (actor !== currentUser || request !== adminRequest) return;
-    renderClaimList("adminClaimsList", claimsResult.claims, true);
-    renderAdminAbuse(abuseResult.reports);
+    center.claims = claimsResult.claims;
+    center.flags = abuseResult.reports;
+    renderCenter();
   } catch (error) {
     if (request === adminRequest) showToast(error.message, "error");
   }
@@ -1160,25 +1167,6 @@ async function updateAccount(button, url, body) {
   }
 }
 
-function renderAdminAbuse(reports) {
-  const el = document.getElementById("adminAbuseList");
-  if (!reports || reports.length === 0) {
-    el.innerHTML = `<p style="color:#64748b;font-size:0.88rem;">No reported content.</p>`;
-    return;
-  }
-  el.innerHTML = reports.map(r => `
-    <div class="claim-box">
-      <div class="claim-box-head">
-        <div><strong>${escapeHtml(r.itemId)}</strong><br/><small>${escapeHtml(r.reason)}</small></div>
-        <span class="badge badge-pending">${escapeHtml(r.status)}</span>
-      </div>
-      ${r.status === "OPEN" ? `
-        <button class="btn btn-ghost btn-sm" data-action="resolve-abuse" data-id="${escapeAttr(r.id)}">Mark Reviewed</button>
-      ` : ""}
-    </div>
-  `).join("");
-}
-
 async function reviewStudentIdentity(button) {
   const id = button.dataset.id;
   const approve = button.dataset.approve === "true";
@@ -1198,18 +1186,193 @@ async function reviewStudentIdentity(button) {
   updateAccount(button, `/api/admin/students/${encodeURIComponent(id)}/${approve ? "approve" : "reject"}`, {note, reason, reviewedId:button.dataset.reviewedId});
 }
 
-window.resolveAbuseReport = async function (reportId) {
-  const reason = await askReason("Mark as reviewed", "Explain how you handled report " + reportId + ".");
-  if (!reason) return;
+const center = {queue:"claims", page:1, claims:[], flags:[]};
+const stages = {
+  claims: {PENDING:"Needs review", MORE_INFO_REQUESTED:"Waiting for proof", AWAITING_HANDOVER:"Ready for handover", APPROVED:"Returned", REJECTED:"Rejected"},
+  flags: {OPEN:"Needs review", REVIEWED:"Reviewed", DISMISSED:"Dismissed", HIDDEN:"Listing hidden", RESTORED:"Listing restored"}
+};
+const isOpenCase = row => ["PENDING","MORE_INFO_REQUESTED","AWAITING_HANDOVER","OPEN"].includes(row.status);
+const rc = id => document.getElementById("rc" + id);
+
+function bindCenter() {
+  document.querySelectorAll("[data-queue]").forEach(button => button.onclick = () => {
+    center.queue = button.dataset.queue;
+    resetCases();
+  });
+  rc("Scope").onchange = () => { center.page = 1; renderCenter(true); };
+  rc("Query").oninput = rc("Status").onchange = () => { center.page = 1; renderCenter(); };
+  rc("Reset").onclick = resetCases;
+  rc("Refresh").onclick = loadAdminClaims;
+  for (const [id,step] of [["Prev",-1],["Next",1]]) rc(id).onclick = () => {
+    center.page += step;
+    renderCenter();
+    rc("Count").focus();
+  };
+}
+
+function resetCases() {
+  center.page = 1;
+  rc("Scope").value = "active";
+  rc("Query").value = "";
+  renderCenter(true);
+}
+
+function renderCenter(reset = false) {
+  const queue = center.queue, scope = rc("Scope").value;
+  const labels = stages[queue], claims = queue === "claims";
+  const openCount = list => list.filter(row => !row.demoClaim && isOpenCase(row)).length;
+  rc("Claims").textContent = openCount(center.claims) + " active";
+  rc("Flags").textContent = openCount(center.flags) + " open";
+  document.querySelectorAll("[data-queue]").forEach(b => b.setAttribute("aria-pressed", String(queue === b.dataset.queue)));
+  rc("Scope").querySelector('[value="demo"]').disabled = !claims;
+  if (reset || !rc("Status").options.length) {
+    const options = Object.entries(labels).filter(([status]) => scope === "demo" || isOpenCase({status}) === (scope === "active"));
+    rc("Status").replaceChildren(new Option("All statuses",""), ...options.map(([v,k]) => new Option(k,v)));
+  }
+  const needle = rc("Query").value.trim().toLowerCase();
+  const status = rc("Status").value;
+  const rows = center[queue].filter(row => {
+    if (scope === "demo" ? !row.demoClaim : row.demoClaim || isOpenCase(row) !== (scope === "active")) return false;
+    if (status && row.status !== status) return false;
+    return !needle || [row.id,row.itemId,row.itemTitle,row.location,row.postedBy,row.claimantName,row.claimantRollNo,
+      row.reporterName,row.reason,row.details,row.categoryName].join(" ").toLowerCase().includes(needle);
+  });
+  const size = 6, pages = Math.max(1,Math.ceil(rows.length / size));
+  center.page = Math.max(1,Math.min(center.page,pages));
+  rc("Count").textContent = `${rows.length} ${claims ? "ownership claim" : "complaint"}${rows.length === 1 ? "" : "s"}`
+    + (pages > 1 ? ` · Page ${center.page} of ${pages}` : "");
+  rc("Pages").classList.toggle("hidden", pages === 1);
+  rc("Prev").disabled = center.page <= 1;
+  rc("Next").disabled = center.page >= pages;
+  for (const id of ["adminClaimsList","adminAbuseList"]) directoryControl(id).replaceChildren();
+  const list = directoryControl(claims ? "adminClaimsList" : "adminAbuseList");
+  list.innerHTML = rows.slice((center.page-1)*size, center.page*size).map(row => caseCard(row, claims)).join("");
+  const empty = rc("Empty");
+  empty.classList.toggle("hidden", !!rows.length);
+  empty.textContent = needle || status ? "No cases match these filters. Clear the search or reset the filters."
+    : scope === "demo" ? "No demo claims are available."
+    : scope === "closed" ? "No resolved cases yet."
+    : claims ? "No active ownership claims. Check Resolved for past decisions or Demo examples for sample claims."
+    : "No open complaints. Choose Resolved to review past decisions.";
+}
+
+function caseCard(row, claim) {
+  const e = escapeHtml, id = escapeAttr(row.id), active = isOpenCase(row);
+  const visible = row.itemStatus && !center.flags.some(f => f.itemId === row.itemId && f.status === "HIDDEN");
+  const demo = row.demoClaim;
+  const title = row.itemTitle || "Unavailable listing";
+  const stamp = Date.parse(row.createdAt);
+  const poster = row.itemType === "FOUND" ? "Found by" : "Reported lost by";
+  const verified = ok => ok ? "Verified student" : "Verification pending";
+  const participant = claim
+    ? `<div><small>Claimed by</small><strong>${e(row.claimantName)} · ${e(row.claimantRollNo)}</strong><small>${verified(row.claimantVerified)} · ${e(row.claimantDepartment)}</small></div>`
+    : `<div><small>Complaint from</small><strong>${e(row.reporterName || "Name unavailable")}</strong><small>${e(row.id)}</small></div>`;
+  const view = demo ? "" : visible ? `<button class="quiet" data-action="open-item" data-id="${escapeAttr(row.itemId)}">View listing →</button>`
+    : `<small>${row.itemStatus ? "Hidden from students" : "Original listing unavailable"}</small>`;
+  let next, actions = "";
+  if (claim) {
+    const canReview = !row.mine && !demo && visible && active;
+    const pending = row.status === "PENDING";
+    next = {
+      PENDING:"Check the proof. Ask for a detail only the owner would know if you are unsure.",
+      MORE_INFO_REQUESTED:"The claimant needs to send more proof in My activity. Their reply will return here for review.",
+      AWAITING_HANDOVER:"Meet in person. Confirm the claimant’s six-digit code only at the exchange.",
+      APPROVED:"The handover was confirmed. No further action is needed.",
+      REJECTED:"This ownership claim was declined."
+    }[row.status];
+    if (active && !row.participantsVerified) {
+      const missing = [!row.claimantVerified && "claimant", !row.posterVerified && "person who posted"].filter(Boolean);
+      const hold = missing.length === 2 ? "Both students need verification." : missing.length
+        ? "The " + missing[0] + " needs verification." : "Reviewer verification is required.";
+      next = hold + " Approval and handover are paused. " + (row.status === "AWAITING_HANDOVER" ? "" : next);
+    }
+    if (!visible) next = "The original listing is unavailable. This claim is kept for reference.";
+    if (row.mine && active) next = "This is your claim. Use My activity to respond. Another reviewer must decide.";
+    if (demo) next = "This example shows how a reviewer checks ownership proof. It is excluded from active claims. No action is required.";
+    if (canReview && (pending || row.status === "MORE_INFO_REQUESTED")) {
+      actions = `<label>Message to claimant<input class="input" data-note maxlength="300" placeholder="Ask for a specific detail or explain your decision"></label>
+      <div class="claim-actions">
+        ${pending ? `<button class="btn btn-found" data-action="review-claim" data-id="${id}" data-approve="true" ${row.participantsVerified ? "" : "disabled"}>Approve claim</button>` : ""}
+        <button class="btn btn-ghost" data-action="request-claim-info" data-id="${id}">${pending ? "Ask for more proof" : "Update request"}</button>
+        <button class="btn btn-danger" data-action="review-claim" data-id="${id}" data-approve="false">Reject claim</button>
+      </div>`;
+    }
+    if (canReview && row.participantsVerified && row.status === "AWAITING_HANDOVER")
+      actions = `<div class="claim-actions"><input class="input" data-code aria-label="Six-digit handover code" placeholder="6-digit handover code" inputmode="numeric" maxlength="6">
+        <button class="btn btn-found" data-action="confirm-handover" data-id="${id}">Confirm handover</button></div>`;
+  } else {
+    const locked = row.itemStatus === "CLAIM_PENDING" || center.claims.some(c => c.itemId === row.itemId && isOpenCase(c));
+    next = {
+      OPEN: !visible ? "The post is unavailable. Review the complaint using the information below."
+        : locked ? "Resolve the active claim before hiding this listing. You can still review or dismiss the complaint."
+        : "Check the listing. Dismiss an unfounded complaint, close after review, or hide a harmful post.",
+      REVIEWED:"An admin reviewed this complaint. This status alone does not remove the listing.",
+      DISMISSED:"The complaint was dismissed without changing the listing.",
+      HIDDEN:"This listing is hidden from browsing and matching. You can restore it after review.",
+      RESTORED:"An admin restored this listing after review."
+    }[row.status];
+    const decide = (status,label,kind) => `<button class="btn btn-${kind}" data-action="resolve-abuse" data-id="${id}" data-status="${status}">${label}</button>`;
+    if (active) actions = `<div class="claim-actions">${decide("REVIEWED","Close as reviewed","found")}${decide("DISMISSED","Dismiss complaint","ghost")}${visible && !locked ? decide("HIDDEN","Hide listing","danger") : ""}</div>`;
+    if (row.status === "HIDDEN" && row.itemStatus) actions = `<div class="claim-actions">${decide("RESTORED","Restore listing","found")}</div>`;
+  }
+  return `<article class="claim-box rc-case">
+    <header class="rc-head">
+      <div class="rc-thumb">${itemMedia({title,category:row.category,imagePath:row.imagePath})}</div>
+      <div><small>${demo ? "Demo claim · " : row.demoListing ? "Demo listing · " : ""}${e(row.itemId)} · ${e(row.location || "Location unavailable")}</small>
+      <h3>${e(title)}</h3><time>${claim ? "Claimed" : "Reported"} ${Number.isFinite(stamp) ? logTime.format(new Date(stamp))+" IST" : "date unavailable"}</time></div>
+      <span class="rc-state ${active ? "" : "done"}">${e(demo ? "Example · " + stages.claims[row.status] : stages[center.queue][row.status] || row.status)}</span>
+    </header>
+    <div class="rc-grid">${participant}<div><small>${row.itemType ? poster : "Posted by"}</small>
+      <strong>${e(row.postedBy || "Name unavailable")}</strong><small>${row.itemStatus ? verified(row.posterVerified) : ""}</small></div></div>
+    ${claim ? `<p><strong>Ownership proof</strong><br>${e(row.proofAnswer)}</p>
+      ${row.additionalEvidence ? `<p><strong>Additional proof</strong><br>${e(row.additionalEvidence)}</p>` : ""}
+      ${row.proofImagePath ? `<img class="claim-proof-img" loading="lazy" src="${escapeAttr(row.proofImagePath)}" alt="Ownership proof">` : ""}
+      ${row.reviewerNote ? `<p><strong>Reviewer message</strong><br>${e(row.reviewerNote)}</p>` : ""}
+      ${row.claimantEmail || row.claimantPhone ? `<p>Contact · ${e(row.claimantEmail)} ${e(row.claimantPhone)}</p>` : ""}`
+    : `<p><strong>Complaint reason</strong><br>${e(row.reason)}${row.details ? "<br>"+e(row.details) : ""}</p>`}
+    <div class="rc-main">${row.itemStatus ? `<details><summary>Listing details</summary><p>${e(row.categoryName)} · ${row.itemType === "FOUND" ? "Found" : "Lost"} ${readableDate(row.eventDate)}</p><p>${e(row.description)}</p></details>` : ""}${view}</div>
+    <p class="rc-next"><strong>${demo ? "Demo" : active ? "Next step" : "Outcome"}</strong>${e(next)}</p>
+    ${actions}
+  </article>`;
+}
+
+function complaintForm(item) {
+  const dialog = directoryControl("flagDialog"), category = directoryControl("flagCategory"), details = directoryControl("flagDetails");
+  dialog.querySelector("form").reset();
+  directoryControl("flagItem").textContent = item.title + " · " + item.id;
+  category.onchange = () => {
+    details.required = category.value === "Other";
+    directoryControl("flagLabel").textContent = details.required ? "Details (required)" : "Details (optional)";
+    details.oninput();
+  };
+  details.oninput = () => details.setCustomValidity(details.required && !details.value.trim() ? "Explain what is wrong with the listing." : "");
+  category.onchange();
+  dialog.returnValue = "";
+  return new Promise(resolve => {
+    dialog.onclose = () => resolve(dialog.returnValue === "send" ? {reason:category.value,details:details.value.trim()} : null);
+    dialog.showModal();
+  });
+}
+
+window.resolveAbuseReport = async function (button) {
+  const {id,status} = button.dataset;
+  const report = center.flags.find(row => row.id === id);
+  if (!report) return;
+  const info = {HIDDEN:"Students will no longer see this post. You can restore it from Resolved.",
+    RESTORED:"Students will see this post again.",REVIEWED:"Close this complaint without changing the listing.",
+    DISMISSED:"Close this complaint as unfounded."};
+  const reason = await askReason(button.textContent, report.itemTitle + " · " + report.itemId + ". " + info[status]);
+  if (!reason || !button.isConnected) return;
+  button.disabled = true;
   try {
-    await apiFetch(`/api/admin/abuse-reports/${encodeURIComponent(reportId)}/status`, {
-      method: "POST",
-      body: JSON.stringify({ status: "REVIEWED", reason })
+    await apiFetch(`/api/admin/abuse-reports/${encodeURIComponent(id)}/status`, {
+      method:"POST", body:JSON.stringify({status,reason})
     });
-    showToast("Reported content marked as reviewed.", "success");
-    await loadAdminClaims();
-  } catch (err) {
-    showToast(err.message, "error");
+    showToast(stages.flags[status] + " · " + report.itemId, "success");
+    await refreshViews();
+  } catch (error) {
+    button.disabled = false;
+    showToast(error.message, "error");
   }
 };
 
@@ -1566,15 +1729,18 @@ function renderDetailModal(data) {
   const abuseBtn = document.getElementById("btnReportAbuse");
   if (abuseBtn) {
     abuseBtn.addEventListener("click", async () => {
-      const reason = prompt("Why is this listing suspicious? (spam, fraud, inappropriate, duplicate)");
-      if (!reason) return;
+      const complaint = await complaintForm(item);
+      if (!complaint || !abuseBtn.isConnected) return;
+      abuseBtn.disabled = true;
       try {
         await apiFetch(`/api/items/${encodeURIComponent(item.id)}/report-abuse`, {
           method: "POST",
-          body: JSON.stringify({ reason, details: "" })
+          body: JSON.stringify(complaint)
         });
-        showToast("Report submitted to Campus Admin.", "success");
+        abuseBtn.textContent = "Complaint sent to admins";
+        showToast("Complaint sent to admins.", "success");
       } catch (err) {
+        abuseBtn.disabled = false;
         showToast(err.message, "error");
       }
     });
@@ -1716,7 +1882,7 @@ function closeModal(id) {
 }
 
 document.addEventListener("keydown", event => {
-  if (directoryControl("reasonDialog").open) return;
+  if (directoryControl("reasonDialog").open || directoryControl("flagDialog").open) return;
   const modal = document.querySelector(".modal:not(.hidden)");
   if (!modal) return;
   if (event.key === "Escape") closeModal(modal.id);
