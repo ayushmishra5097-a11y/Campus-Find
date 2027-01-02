@@ -179,6 +179,28 @@ public class AuthFlowTest {
         adminRequest(helper,"access",Map.of("userId",ownerId,"action","revoke","reason","Shift ended"),403);
         adminRequest(helper,"access",Map.of("userId",users.findByEmail("student@example.org").orElseThrow().getId(),"action","grant","reason","Cover lost property desk"),403);
         adminRequest(helper,"students/"+ownerId+"/reject",Map.of(),403);
+        String undo = "students/" + other + "/unverify";
+        var reason = Map.<String,Object>of("reason","Matched the wrong student");
+        adminRequest(owner,"students/"+other+"/approve",Map.of("note","Confirmed with college"),200);
+        var limited = adminRequest(helper,"students?filter=VERIFIED",null,200);
+        check(Boolean.FALSE.equals(limited.get("canManageAdmins")));
+        check(limited.toString().contains(other) && !limited.toString().contains("idCardProofPath")
+                && !limited.toString().contains("email") && !limited.toString().contains("identityNote"));
+        adminRequest(helper,"students?filter=ADMIN",null,403);
+        adminRequest("",undo,reason,401);
+        adminRequest(helper,"students/"+ownerId+"/unverify",reason,403);
+        adminRequest(owner,"students/"+id+"/unverify",reason,403);
+        adminRequest(helper,undo,Map.of(),400);
+        check(auth.isVerifiedParticipant(other));
+        adminRequest(helper,undo,reason,200);
+        check(!auth.isVerifiedParticipant(other));
+        var history = adminRequest(owner,"activity?q=wrong",null,200);
+        check(history.toString().contains("Removed student verification") && history.toString().contains(id));
+        adminRequest(helper,undo,reason,409);
+        adminRequest(helper,"students/"+other+"/approve",reason,403);
+        adminRequest(owner,"students/"+other+"/approve",Map.of("note","Identity confirmed again"),200);
+        adminRequest(owner,undo,reason,200);
+        check(!auth.isVerifiedParticipant(other));
         check(auth.requireAdmin(owner).getId().equals(ownerId));
         adminRequest(owner,"access",revoke,200);
         adminRequest(helper,"students",null,401);

@@ -241,7 +241,17 @@ function renderAuthState() {
   document.getElementById("appView").classList.toggle("hidden", !loggedIn);
   document.getElementById("tabBtnAdmin").classList.toggle("hidden", !isAdmin);
 
-  document.getElementById("tabBtnUsers").classList.toggle("hidden", !currentUser?.canManageUsers);
+  document.getElementById("tabBtnUsers").classList.toggle("hidden", !isAdmin);
+  const limited = isAdmin && !currentUser.canManageUsers;
+  const filter = directoryControl("accountFilter");
+  filter.disabled = limited;
+  if (limited) filter.value = "VERIFIED";
+  directoryControl("accountSearch").setAttribute("aria-label", limited
+    ? "Search by name, roll number or department" : "Search name, email, roll number or department");
+  document.querySelector("#tab-users h2").textContent = limited ? "Verified students" : "User management";
+  document.querySelector("#tab-users .section-intro p").textContent = limited
+    ? "Search by name, roll number or department. You can undo a mistaken verification. Only the Super Admin can approve students or change admin roles."
+    : "Search by name, email, roll number or department. Select a person to review verification and admin access.";
   document.getElementById("tabBtnLog").classList.toggle("hidden", !currentUser?.canManageUsers);
   if (!currentUser?.canManageUsers) {
     logRequest++;
@@ -249,6 +259,9 @@ function renderAuthState() {
     directoryControl("logQuery").value = "";
     directoryControl("logCount").textContent = "";
     if (document.querySelector("#tab-log.active")) switchTab("browse");
+  }
+  if (!isAdmin) {
+    directoryPage = 1;
     directoryRequest++;
     clearTimeout(directoryTimer);
     document.getElementById("accountSearch").value = "";
@@ -256,8 +269,6 @@ function renderAuthState() {
     document.getElementById("adminStudentsList").replaceChildren();
     document.getElementById("userCount").textContent = "";
     if (document.querySelector("#tab-users.active")) switchTab("browse");
-  }
-  if (!isAdmin) {
     document.getElementById("adminClaimsList").replaceChildren();
     document.getElementById("adminAbuseList").replaceChildren();
     if (document.getElementById("tab-admin").classList.contains("active")) {
@@ -662,8 +673,8 @@ async function loadStats(stats) {
 }
 
 function switchTab(name) {
-  if (["users","log"].includes(name) && !currentUser?.canManageUsers) return;
-  if (name === "admin" && (!currentUser || currentUser.role !== "ADMIN")) return;
+  if (name === "log" && !currentUser?.canManageUsers) return;
+  if (["users","admin"].includes(name) && currentUser?.role !== "ADMIN") return;
   document.querySelectorAll(".tab").forEach(t => {
     const selected = t.dataset.tab === name;
     t.classList.toggle("active", selected);
@@ -963,13 +974,25 @@ function bindDirectory() {
   filter.addEventListener("change", () => loadDirectory(1));
   directoryControl("resetUsers").onclick = () => {
     search.value = "";
-    filter.value = "ALL";
+    filter.value = currentUser?.canManageUsers ? "ALL" : "VERIFIED";
     loadDirectory(1);
   };
   directoryControl("usersPrev").onclick = () => loadDirectory(directoryPage - 1);
   directoryControl("usersNext").onclick = () => loadDirectory(directoryPage + 1);
   directoryControl("usersPage").onchange = event => loadDirectory(Number(event.target.value));
   directoryControl("adminStudentsList").addEventListener("click", async event => {
+    const undo = event.target.closest("[data-unverify]");
+    if (undo) {
+      const row = undo.closest("details");
+      const name = row.querySelector("strong").textContent;
+      const roll = row.querySelector(".account-roll").textContent;
+      const reason = await askReason("Unverify student", `Return ${name} (${roll}, ${undo.dataset.unverify}) to pending review? Their reports will stay visible. Claims and handovers will pause until the Super Admin verifies them again.`);
+      if (reason && undo.isConnected) {
+        updateAccount(undo, `/api/admin/students/${encodeURIComponent(undo.dataset.unverify)}/unverify`, {reason});
+      }
+      return;
+    }
+    if (!currentUser?.canManageUsers) return;
     const button = event.target.closest("[data-access-id]");
     if (!button) return;
     const grant = button.dataset.grant === "true";
@@ -983,11 +1006,11 @@ function bindDirectory() {
 }
 
 async function loadDirectory(page) {
-  if (!currentUser?.canManageUsers) return;
+  if (currentUser?.role !== "ADMIN") return;
   const request = ++directoryRequest;
   clearTimeout(directoryTimer);
   const params = new URLSearchParams({page, q:directoryControl("accountSearch").value.trim(),
-    filter:directoryControl("accountFilter").value});
+    filter:currentUser.canManageUsers ? directoryControl("accountFilter").value : "VERIFIED"});
   const list = directoryControl("adminStudentsList");
   const count = directoryControl("userCount");
   const pages = directoryControl("usersPage");
@@ -997,7 +1020,7 @@ async function loadDirectory(page) {
   list.replaceChildren();
   try {
     const data = await apiFetch("/api/admin/students?" + params);
-    if (request !== directoryRequest || !currentUser?.canManageUsers) return;
+    if (request !== directoryRequest || currentUser?.role !== "ADMIN") return;
     directoryPage = data.page;
     count.textContent = `${data.total} ${data.total === 1 ? "account" : "accounts"} · Page ${data.page} of ${data.totalPages}`;
     pages.replaceChildren(...Array.from({length:data.totalPages}, (_,i) => new Option(i+1, i+1)));
@@ -1016,6 +1039,18 @@ function accountRow(s) {
   const verified = s.identityStatus === "VERIFIED";
   const manual = !s.idCardProofPath || !s.rollNo;
   const id = escapeAttr(s.id);
+  const undo = !admin && verified
+    ? `<button class="btn btn-danger" data-unverify="${id}">Unverify student</button>` : "";
+  if (!currentUser.canManageUsers) {
+    return `<details class="account-row" name="user-review">
+      <summary>
+        <span class="account-name"><strong>${escapeHtml(s.fullName)}</strong><small>${escapeHtml(s.department)} · ${id}</small></span>
+        <span class="account-roll">${escapeHtml(s.rollNo || "Roll pending")}</span>
+        <span class="badge badge-returned">Verified</span>
+      </summary>
+      <div class="account-review">${undo}</div>
+    </details>`;
+  }
   const status = admin ? "Admin" : verified ? "Verified" : s.identityStatus === "REJECTED" ? "Rejected" : "Pending";
   const badge = admin ? "open" : verified ? "returned" : status === "Rejected" ? "rejected" : "pending";
   return `<details class="account-row" name="user-review">
@@ -1037,6 +1072,7 @@ function accountRow(s) {
           <button class="btn btn-found" data-action="review-student" data-id="${id}" data-approve="true" data-manual="${manual}" ${s.emailVerified ? "" : "disabled"}>${manual ? "Approve manually" : "Approve student"}</button>
           <button class="btn btn-ghost" data-action="review-student" data-id="${id}" data-approve="false">Reject</button>
         </div>` : ""}
+      ${undo}
       ${admin || s.emailVerified ? `<div class="role-action"><button class="btn btn-ghost" data-access-id="${id}" data-grant="${!admin}">${admin ? "Remove Admin" : "Make Admin"}</button></div>` : "<p>Email verification required.</p>"}
     </div>
   </details>`;
@@ -1044,7 +1080,8 @@ function accountRow(s) {
 
 async function updateAccount(button, url, body) {
   const actor = currentUser;
-  if (!actor?.canManageUsers || button.disabled) return;
+  if (actor?.role !== "ADMIN" || button.disabled) return;
+  if (!actor.canManageUsers && !button.hasAttribute("data-unverify")) return;
   const actions = button.closest("details").querySelectorAll("button");
   const enabled = [...actions].filter(b => !b.disabled);
   enabled.forEach(b => b.disabled = true);
@@ -1053,6 +1090,7 @@ async function updateAccount(button, url, body) {
     if (actor !== currentUser) return;
     showToast(result.message, "success");
     await Promise.all([loadDirectory(directoryPage), loadStats()]);
+    if (button.hasAttribute("data-unverify")) directoryControl("accountSearch").focus();
   } catch (error) {
     showToast(error.message, "error");
   } finally {

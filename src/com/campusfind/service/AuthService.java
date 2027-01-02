@@ -396,12 +396,14 @@ public class AuthService {
     }
 
     public synchronized Map<String,Object> managementView(String token, String search, String filter, int page) {
-        requireOwner(token);
+        boolean owner = isOwner(requireAdmin(token));
+        if (!owner && !"VERIFIED".equals(filter))
+            throw new UnauthorizedException("Super Admin access required.");
         String term = search.trim().toLowerCase(java.util.Locale.ROOT);
         final int size = 12;
         var accounts = userRepo.findAll().stream()
                 .filter(u -> !isOwner(u) && !isDisabledProductionDemoAccount(u.getEmail()))
-                .filter(u -> term.isEmpty() || matches(u.getFullName(), term) || matches(u.getEmail(), term)
+                .filter(u -> term.isEmpty() || matches(u.getFullName(), term) || (owner && matches(u.getEmail(), term))
                         || matches(u.getRollNo(), term) || matches(u.getDepartment(), term))
                 .filter(u -> switch (filter) {
                     case "ALL" -> true;
@@ -414,8 +416,12 @@ public class AuthService {
         int pages = Math.max(1, (accounts.size() + size - 1) / size);
         int current = Math.min(pages, Math.max(1, page));
         var rows = accounts.stream().skip((long)(current - 1) * size).limit(size)
-                .map(User::toPublicMap).toList();
-        return Map.of("students", rows, "canManageAdmins", true, "page", current,
+                .map(u -> owner ? u.toPublicMap() : Map.<String,Object>of(
+                        "id", u.getId(), "fullName", java.util.Objects.toString(u.getFullName(), ""),
+                        "rollNo", java.util.Objects.toString(u.getRollNo(), ""),
+                        "department", java.util.Objects.toString(u.getDepartment(), ""),
+                        "identityStatus", "VERIFIED")).toList();
+        return Map.of("students", rows, "canManageAdmins", owner, "page", current,
                 "totalPages", pages, "total", accounts.size());
     }
 
@@ -476,6 +482,23 @@ public class AuthService {
         return userRepo.findAll().stream()
                 .filter(u -> !u.isAdmin())
                 .toList();
+    }
+
+    public synchronized void unverifyStudent(String token, String userId) {
+        requireAdmin(token);
+        User student = userRepo.findById(userId)
+                .orElseThrow(() -> new ItemNotFoundException("Student not found."));
+        if (!User.ROLE_STUDENT.equals(student.getRole()) || isDisabledProductionDemoAccount(student.getEmail()))
+            throw new UnauthorizedException("Only student accounts can be unverified.");
+        if (student.getIdentityStatus() != IdentityStatus.VERIFIED)
+            throw new CampusFindException("This student is no longer verified. Refresh the list.", 409);
+
+        String message = "Your student verification is pending a new review by the Super Admin. "
+                + "Your reports are saved. Claims and handovers are paused until approval.";
+        student.setIdentityStatus(IdentityStatus.PENDING_REVIEW);
+        student.setIdentityNote(message);
+        userRepo.save(student);
+        notificationService.notifyUser(userId, "VERIFICATION", "Student verification reset", message, "");
     }
 
     public synchronized User reviewStudentIdentity(String token, String userId, boolean approve, String note) {

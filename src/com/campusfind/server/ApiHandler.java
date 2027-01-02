@@ -454,6 +454,15 @@ public class ApiHandler implements HttpHandler {
                 }
                 if ("POST".equals(method) && path.startsWith("/api/admin/students/")) {
                     String[] parts = path.substring("/api/admin/students/".length()).split("/");
+                    if (parts.length == 2 && "unverify".equals(parts[1])) {
+                        String explanation = SimpleJson.str(readJsonObject(exchange), "reason");
+                        logged(admin, "Removed student verification", parts[0], explanation, () -> {
+                            authService.unverifyStudent(token, parts[0]);
+                            return null;
+                        });
+                        sendJson(exchange, 200, Map.of("message", "Student returned to pending review."));
+                        return;
+                    }
                     if (parts.length == 2 && ("approve".equals(parts[1]) || "reject".equals(parts[1]))) {
                         Map<String, Object> body = readJsonObject(exchange);
                         boolean approve = "approve".equals(parts[1]);
