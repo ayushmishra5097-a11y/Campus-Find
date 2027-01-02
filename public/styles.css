@@ -1145,3 +1145,71 @@ html { scroll-padding-top: 80px; }
   #logSearch { grid-template-columns:1fr 1fr; }
   #logQuery { grid-column:1/-1; }
 }
+
+/* Review Center */
+#flagDialog {margin:auto;border:0;border-radius:18px;width:min(480px,94vw);color:var(--text);overflow-wrap:anywhere}
+#flagDialog::backdrop {background:#10232eb3}
+#flagDialog .input {margin-top:6px}
+#tab-admin {overflow-wrap:anywhere}
+.rc-heading,.rc-summary,.rc-main {display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.rc-heading button {flex:none;white-space:nowrap}
+.rc-heading h2 {letter-spacing:-.035em}
+.rc-queues {display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:20px 0}
+.rc-queues button {display:flex;align-items:center;gap:14px;padding:19px;border:1px solid var(--border);border-radius:16px;background:white;font:inherit;text-align:left;font-weight:700;color:var(--text);cursor:pointer;min-width:0}
+.rc-queues button[aria-pressed=true] {background:#075953;color:white;border-color:#075953;box-shadow:0 4px 12px #064e4820}
+.rc-queues button:hover {border-color:var(--primary)}
+.rc-queues svg {width:28px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.rc-queues small {font-size:.84rem;display:block;font-weight:400;opacity:.86}
+.rc-queues b {margin-left:auto;font-size:1.15rem;border-radius:12px;min-width:38px;text-align:center;background:#eef4f4;padding:4px 8px}
+.rc-queues [aria-pressed=true] b {background:#ffffff21}
+.rc-tools {display:grid;grid-template-columns:2fr 1fr 1.3fr auto;gap:12px;align-items:end}
+.rc-tools label {min-width:0;font-size:.84rem;font-weight:650}
+.rc-tools .input {margin-top:5px;font-weight:400;height:46px;width:100%;min-width:0}
+.rc-tools button {height:46px}
+.rc-summary {margin:18px 0;color:var(--muted);font-size:.9rem}
+#rcPages {display:flex;gap:8px}
+.rc-case.claim-box {border-radius:18px;padding:clamp(14px,2.5vw,26px);background:white;gap:16px;box-shadow:var(--shadow-sm)}
+.rc-head {display:grid;grid-template-columns:76px minmax(0,1fr) auto;align-items:center;gap:16px}
+.rc-thumb {width:76px;height:76px;border-radius:14px;overflow:hidden;background:var(--primary-soft);display:grid;place-items:center}
+.rc-thumb img {width:100%;height:100%;object-fit:cover;min-height:0}
+.rc-thumb .drawing {width:100%;height:100%;position:static;display:grid;place-items:center}
+.rc-thumb .drawing svg {width:48px;height:48px}
+.rc-head h3 {font-size:1.14rem;line-height:1.32;margin:3px 0}
+.rc-case small,.rc-case time,.rc-muted {font-size:.85rem;color:var(--muted)}
+.rc-state {font-weight:650;font-size:.8rem;padding:6px 11px;border-radius:20px;color:#91440a;background:#fff2dc}
+.rc-state.done {color:#176150;background:#e2f5eb}
+.rc-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;border-top:1px solid var(--border);padding-top:15px}
+.rc-grid small,.rc-grid strong {display:block}
+.rc-case p {white-space:pre-wrap;font-size:.94rem}
+.rc-next {background:#edf7f6;border-radius:12px;padding:12px 15px;color:#174c49}
+.rc-next strong {margin-right:8px}
+.rc-case summary {cursor:pointer;font-weight:600;color:var(--primary)}
+.rc-case details p {margin-top:8px}
+.rc-case .claim-actions>* {min-height:44px;white-space:normal}
+.rc-case .claim-actions input {flex:1 1 210px;min-width:0}
+.rc-case .claim-proof-img {max-width:100%;width:fit-content;max-height:260px}
+.rc-case .quiet {padding:8px 0}
+@media(max-width:780px){
+  .rc-tools {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .rc-tools .input,#flagDialog .input {font-size:16px;padding-inline:9px}
+  .rc-queues button {gap:9px;padding:14px}
+  .rc-queues svg {display:none}
+  .rc-head {grid-template-columns:58px minmax(0,1fr);gap:10px}
+  .rc-thumb {width:58px;height:58px}
+  .rc-state {grid-column:1/-1;justify-self:start}
+}
+@media(max-width:560px){
+  .rc-heading {align-items:start;flex-wrap:nowrap}
+  .rc-heading h2 {font-size:1.3rem}
+  .rc-queues {gap:8px;margin:16px 0}
+  .rc-queues button {flex-direction:column-reverse;align-items:start;font-size:.9rem;padding:12px;line-height:1.3}
+  .rc-queues b {margin-left:0}
+  .rc-queues small {display:none}
+  .rc-tools {grid-template-columns:minmax(0,1fr) auto;gap:9px}
+  .rc-tools label:not(:first-child) {grid-column:1/-1;display:grid;grid-template-columns:58px minmax(0,1fr);align-items:center}
+  #rcReset {grid-column:2;grid-row:1}
+  .rc-grid {grid-template-columns:1fr}
+  .rc-case .claim-actions>* {flex:1 1 100%;width:100%}
+  .rc-head h3 {font-size:1rem}
+  #tabBtnAdmin {white-space:normal;line-height:1.2}
+}
