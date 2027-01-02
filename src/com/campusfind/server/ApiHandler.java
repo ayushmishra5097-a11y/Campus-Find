@@ -162,7 +162,7 @@ public class ApiHandler implements HttpHandler {
             if ("GET".equals(method) && "/api/auth/me".equals(path)) {
                 User user = authService.requireUser(token);
                 Map<String, Object> res = new LinkedHashMap<>();
-                res.put("user", user.toPublicMap());
+                res.put("user", authService.sessionView(user));
                 res.put("unreadNotifications", notificationService.countUnread(user.getId()));
                 sendJson(exchange, 200, res);
                 return;
@@ -171,14 +171,14 @@ public class ApiHandler implements HttpHandler {
                 User user = authService.requireUser(token);
                 Map<String, Object> body = readJsonObject(exchange);
                 User updated = authService.updateProfile(user, body);
-                sendJson(exchange, 200, Map.of("user", updated.toPublicMap(), "message", "Profile updated."));
+                sendJson(exchange, 200, Map.of("user", authService.sessionView(updated), "message", "Profile updated."));
                 return;
             }
 
             // ==================== PRIVATE AUTHORIZED FILES ====================
             if ("GET".equals(method) && path.startsWith("/api/files/private/")) {
                 User user = authService.requireUser(token);
-                if (!claimService.canUserAccessPrivateFile(path, user)) {
+                if (!authService.canViewPrivateFile(user, path) || !claimService.canUserAccessPrivateFile(path, user)) {
                     sendJson(exchange, 403, Map.of("error", "You do not have permission to view this private file."));
                     return;
                 }
@@ -241,7 +241,7 @@ public class ApiHandler implements HttpHandler {
                         .toList();
 
                 Map<String, Object> res = new LinkedHashMap<>();
-                res.put("user", user.toPublicMap());
+                res.put("user", authService.sessionView(user));
                 res.put("myItems", myItems);
                 res.put("myClaims", myClaims);
                 res.put("incomingClaims", incomingClaims);
@@ -411,7 +411,8 @@ public class ApiHandler implements HttpHandler {
                     return;
                 }
                 if ("GET".equals(method) && "/api/admin/students".equals(path)) {
-                    sendJson(exchange, 200, authService.managementView(token));
+                    sendJson(exchange, 200, authService.managementView(token,
+                            query.getOrDefault("q", ""), query.getOrDefault("filter", "ALL"), parseIntOr(query.get("page"), 1)));
                     return;
                 }
                 if ("POST".equals(method) && "/api/admin/access".equals(path)) {
@@ -425,7 +426,7 @@ public class ApiHandler implements HttpHandler {
                     if (parts.length == 2 && ("approve".equals(parts[1]) || "reject".equals(parts[1]))) {
                         Map<String, Object> body = readJsonObject(exchange);
                         User updated = authService.reviewStudentIdentity(
-                                parts[0],
+                                token, parts[0],
                                 "approve".equals(parts[1]),
                                 SimpleJson.str(body, "note")
                         );
