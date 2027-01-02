@@ -5,6 +5,7 @@ import com.campusfind.exception.CampusFindException;
 import com.campusfind.model.AbuseReport;
 import com.campusfind.model.CampusLocation;
 import com.campusfind.model.Claim;
+import com.campusfind.model.ClaimStatus;
 import com.campusfind.model.Item;
 import com.campusfind.model.ItemCategory;
 import com.campusfind.model.ItemStatus;
@@ -93,7 +94,7 @@ public class ApiHandler implements HttpHandler {
             if ("GET".equals(method) && "/api/stats".equals(path)) {
                 sendJson(exchange, 200, itemService.getStats(
                         claimService.countPendingClaims(),
-                        authService.countRegisteredStudents()
+                        authService.countVerifiedStudents()
                 ));
                 return;
             }
@@ -214,7 +215,7 @@ public class ApiHandler implements HttpHandler {
             // ==================== MATCHES & MY REPORTS ====================
             if ("GET".equals(method) && "/api/matches".equals(path)) {
                 authService.requireUser(token);
-                List<Map<String, Object>> list = matchingService.findTopMatches(35).stream()
+                List<Map<String, Object>> list = matchingService.findTopMatches(36).stream()
                         .map(MatchSuggestion::toMap)
                         .toList();
                 sendJson(exchange, 200, Map.of("matches", list));
@@ -226,11 +227,17 @@ public class ApiHandler implements HttpHandler {
                 List<Map<String, Object>> myItems = itemService.findByOwner(user.getId()).stream()
                         .map(i -> i.toPublicMap(true))
                         .toList();
+                var linked = myItems.stream().map(i -> i.get("recoveredVia"))
+                        .collect(java.util.stream.Collectors.toSet());
                 List<Map<String, Object>> myClaims = claimService.getClaimsSubmittedBy(user.getId()).stream()
-                        .map(c -> c.toPublicMap(true))
+                        .map(c -> {
+                            var view = claimView(c, user);
+                            view.put("linked", linked.contains(c.getItemId()));
+                            return view;
+                        })
                         .toList();
                 List<Map<String, Object>> incomingClaims = claimService.getClaimsOnItemsOwnedBy(user.getId()).stream()
-                        .map(c -> c.toPublicMap(true))
+                        .map(c -> claimView(c, user))
                         .toList();
 
                 Map<String, Object> res = new LinkedHashMap<>();
@@ -283,21 +290,26 @@ public class ApiHandler implements HttpHandler {
                         Item item = itemService.getById(itemId);
                         boolean authorized = itemService.isOwnerOrAdmin(item, user);
                         List<Map<String, Object>> claims = claimService.getClaimsForItem(itemId).stream()
-                                .map(c -> {
-                                    boolean isOwnClaim = user.getId().equals(c.getClaimantUserId());
-                                    boolean showFull = authorized || isOwnClaim || "APPROVED".equals(c.getStatus().name());
-                                    return c.toPublicMap(showFull);
-                                })
+                                .filter(c -> authorized || user.getId().equals(c.getClaimantUserId()))
+                                .map(c -> claimView(c, user))
                                 .toList();
                         boolean approvedClaimant = claims.stream()
                                 .anyMatch(c -> user.getId().equals(String.valueOf(c.get("claimantUserId")))
                                         && ("AWAITING_HANDOVER".equals(c.get("status")) || "APPROVED".equals(c.get("status"))));
                         List<Map<String, Object>> matches = matchingService.findMatchesForItem(item).stream()
+                                .filter(m -> m.getScore() > 35)
                                 .map(MatchSuggestion::toMap)
                                 .toList();
 
                         Map<String, Object> payload = new LinkedHashMap<>();
-                        payload.put("item", item.toPublicMap(authorized || approvedClaimant));
+                        Map<String, Object> details = item.toPublicMap(authorized || approvedClaimant);
+                        if (!authorized) {
+                            details.remove("privateDetails");
+                            details.remove("recoveredVia");
+                        }
+                        payload.put("item", details);
+                        payload.put("awaitingPickup", claimService.getClaimsForItem(itemId).stream()
+                                .anyMatch(c -> c.getStatus() == ClaimStatus.AWAITING_HANDOVER));
                         payload.put("authorized", authorized);
                         payload.put("isOwner", user.getId().equals(item.getOwnerUserId()));
                         payload.put("claims", claims);
@@ -325,7 +337,7 @@ public class ApiHandler implements HttpHandler {
                     Map<String, Object> body = readJsonObject(exchange);
                     Claim claim = claimService.submitClaim(itemId, body, user);
                     sendJson(exchange, 201, Map.of(
-                            "claim", claim.toPublicMap(true),
+                            "claim", claimView(claim, user),
                             "message", "Ownership proof submitted! You will be notified once reviewed."
                     ));
                     return;
@@ -351,10 +363,15 @@ public class ApiHandler implements HttpHandler {
                     String action = parts[1];
                     Map<String, Object> body = readJsonObject(exchange);
 
+                    if ("close-lost".equals(action)) {
+                        claimService.closeRecoveredReport(claimId, SimpleJson.str(body, "lostId"), user);
+                        sendJson(exchange, 200, Map.of("message", "Lost report closed."));
+                        return;
+                    }
                     if ("add-evidence".equals(action)) {
                         Claim updated = claimService.addMoreEvidence(claimId, body, user);
                         sendJson(exchange, 200, Map.of(
-                                "claim", updated.toPublicMap(true),
+                                "claim", claimView(updated, user),
                                 "message", "Additional evidence submitted for review."
                         ));
                         return;
@@ -362,7 +379,7 @@ public class ApiHandler implements HttpHandler {
                     if ("confirm-handover".equals(action)) {
                         Claim updated = claimService.confirmHandover(claimId, user, SimpleJson.str(body, "code"));
                         sendJson(exchange, 200, Map.of(
-                                "claim", updated.toPublicMap(true),
+                                "claim", claimView(updated, user),
                                 "message", "Handover confirmed! Item is now marked as RETURNED."
                         ));
                         return;
@@ -374,7 +391,7 @@ public class ApiHandler implements HttpHandler {
                             case "request-info" -> "Requested additional evidence from the claimant.";
                             default -> "Claim rejected.";
                         };
-                        sendJson(exchange, 200, Map.of("claim", updated.toPublicMap(true), "message", msg));
+                        sendJson(exchange, 200, Map.of("claim", claimView(updated, user), "message", msg));
                         return;
                     }
                 }
@@ -382,10 +399,10 @@ public class ApiHandler implements HttpHandler {
 
             // ==================== ADMIN ENDPOINTS ====================
             if (path.startsWith("/api/admin/")) {
-                authService.requireAdmin(token);
+                User admin = authService.requireAdmin(token);
                 if ("GET".equals(method) && "/api/admin/claims".equals(path)) {
                     List<Map<String, Object>> list = claimService.getAllClaims().stream()
-                            .map(c -> c.toPublicMap(true))
+                            .map(c -> claimView(c, admin))
                             .toList();
                     sendJson(exchange, 200, Map.of("claims", list));
                     return;
@@ -444,6 +461,20 @@ public class ApiHandler implements HttpHandler {
             e.printStackTrace();
             sendJson(exchange, 500, Map.of("error", "Internal server error."));
         }
+    }
+
+    // Storage retains the complete claim. Only the claimant and reviewers receive a view.
+    private static Map<String, Object> claimView(Claim claim, User viewer) {
+        var view = claim.toPublicMap(true);
+        boolean mine = viewer.getId().equals(claim.getClaimantUserId());
+        boolean waiting = claim.getStatus() == ClaimStatus.AWAITING_HANDOVER;
+        if (!mine || !waiting) view.remove("handoverCode");
+        if (!waiting && claim.getStatus() != ClaimStatus.APPROVED) {
+            view.remove("claimantEmail");
+            view.remove("claimantPhone");
+        }
+        view.put("mine", mine);
+        return view;
     }
 
     private void servePrivateFile(HttpExchange exchange, String path) throws IOException {
