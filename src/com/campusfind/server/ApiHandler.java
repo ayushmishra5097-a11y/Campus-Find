@@ -504,6 +504,9 @@ public class ApiHandler implements HttpHandler {
 
             sendJson(exchange, 404, Map.of("error", "API endpoint not found: " + method + " " + path));
 
+        } catch (ItemService.DuplicateReport duplicate) {
+            sendJson(exchange, 409, Map.of("error", duplicate.getMessage(),
+                    "duplicateId", duplicate.reportId, "exact", duplicate.exact));
         } catch (CampusFindException e) {
             sendJson(exchange, e.getStatusCode(), Map.of("error", e.getMessage()));
         } catch (IllegalArgumentException e) {
