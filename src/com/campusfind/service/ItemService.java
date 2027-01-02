@@ -17,6 +17,10 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.Comparator;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,7 +49,63 @@ public class ItemService {
         this.notificationService = notificationService;
     }
 
+    // Serialize retries by reporter, without locking the whole service during a photo upload.
+    private final Object[] reportLocks = java.util.stream.Stream.generate(Object::new).limit(128).toArray();
+
+    private Object reportLock(String owner) {
+        return reportLocks[Math.floorMod(java.util.Objects.hashCode(owner), reportLocks.length)];
+    }
+
+    public static final class DuplicateReport extends com.campusfind.exception.CampusFindException {
+        public final String reportId;
+        public final boolean exact;
+        DuplicateReport(String reportId, boolean exact) {
+            super(exact ? "This report is already active. Open it to make changes."
+                    : "You have a similar active report. Is this a different item?", 409);
+            this.reportId = reportId;
+            this.exact = exact;
+        }
+    }
+
+    private static String normalize(String value) {
+        if (value == null) return "";
+        return java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+                .toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}\\p{M}]+", " ").strip();
+    }
+
+    private static boolean similar(String first, String second) {
+        if (first.equals(second)) return !first.isEmpty();
+        Set<String> words = new TreeSet<>(Arrays.asList(first.split(" ")));
+        Set<String> other = new TreeSet<>(Arrays.asList(second.split(" ")));
+        int longer = Math.max(words.size(), other.size());
+        words.retainAll(other);
+        return words.size() >= 2 && words.size() * 3 >= longer * 2;
+    }
+
+    private void checkDuplicate(String owner, String self, String type, String date, CampusLocation place,
+                                String title, String description, Map<String,Object> body) {
+        String name = normalize(title), text = normalize(description);
+        String candidate = null;
+        for (Item old : itemRepo.findAll()) {
+            if (old.getStatus() == ItemStatus.RETURNED || old.getId().equals(self)
+                    || !java.util.Objects.equals(owner, old.getOwnerUserId()) || !type.equals(old.getItemType())
+                    || !date.equals(old.getEventDate()) || place != old.getLocation()) continue;
+            String other = normalize(old.getTitle()), details = normalize(old.getDescription());
+            if (name.equals(other) && text.equals(details)) throw new DuplicateReport(old.getId(), true);
+            if (candidate == null && (name.equals(other) || (similar(name, other) && similar(text, details))))
+                candidate = old.getId();
+        }
+        if (candidate != null && !candidate.equals(SimpleJson.str(body, "distinctFrom")))
+            throw new DuplicateReport(candidate, false);
+    }
+
     public Item createItem(Map<String, Object> body, User currentUser) {
+        synchronized (reportLock(currentUser.getId())) {
+            return createReport(body, currentUser);
+        }
+    }
+
+    private Item createReport(Map<String, Object> body, User currentUser) {
         String type = SimpleJson.str(body, "type").toUpperCase();
         if (!"LOST".equals(type) && !"FOUND".equals(type)) {
             throw new ValidationException("Item type must be LOST or FOUND.");
@@ -62,6 +122,9 @@ public class ItemService {
             eventDate = LocalDate.now().toString();
         }
         validateEventDate(eventDate);
+
+        checkDuplicate(currentUser.getId(), null, type, eventDate,
+                CampusLocation.fromString(SimpleJson.str(body, "location")), title, description, body);
 
         // Public item photos live in /media/items/* (separate from private ID/proof files)
         String imageDataUrl = SimpleJson.str(body, "imageDataUrl");
@@ -103,13 +166,21 @@ public class ItemService {
         item.setReporterPhone(currentUser.getPhone());
         item.setCreatedAt(Instant.now().toString());
 
-        Item saved = itemRepo.save(item);
-
-        matchingService.notifyMatch(saved, notificationService);
-        return saved;
+        // Two simultaneous opposite reports must trigger only one pair of alerts.
+        synchronized (matchingService) {
+            Item saved = itemRepo.save(item);
+            matchingService.notifyMatch(saved, notificationService);
+            return saved;
+        }
     }
 
     public Item updateItem(String id, Map<String, Object> body, User currentUser) {
+        synchronized (reportLock(getById(id).getOwnerUserId())) {
+            return editReport(id, body, currentUser);
+        }
+    }
+
+    private Item editReport(String id, Map<String, Object> body, User currentUser) {
         Item item = getById(id);
         verifyAuthorized(item, currentUser);
         if (item.getStatus() == ItemStatus.RETURNED) {
@@ -123,6 +194,16 @@ public class ItemService {
         if (title.length() > 120) throw new ValidationException("Item name must be 120 characters or fewer.");
         if (description.length() > 1000) throw new ValidationException("Description must be 1000 characters or fewer.");
         if (!eventDate.isBlank()) validateEventDate(eventDate);
+        String location = SimpleJson.str(body, "location");
+        String nextTitle = title.isBlank() ? item.getTitle() : title;
+        String nextDescription = description.isBlank() ? item.getDescription() : description;
+        String nextDate = eventDate.isBlank() ? item.getEventDate() : eventDate;
+        CampusLocation nextLocation = location.isBlank() ? item.getLocation() : CampusLocation.fromString(location);
+        if (!nextTitle.equals(item.getTitle()) || !nextDescription.equals(item.getDescription())
+                || !nextDate.equals(item.getEventDate()) || nextLocation != item.getLocation())
+            checkDuplicate(item.getOwnerUserId(), id, item.getItemType(), nextDate, nextLocation,
+                    nextTitle, nextDescription, body);
+        var previousMatch = matchingService.partnerId(item);
         String image = SimpleJson.str(body, "imageDataUrl");
         if (!image.isBlank()) item.setImagePath(storageService.savePublicItemImage(image));
 
@@ -131,8 +212,7 @@ public class ItemService {
         if (!eventDate.isBlank()) item.setEventDate(eventDate);
         String category = SimpleJson.str(body, "category");
         if (!category.isBlank()) item.setCategory(ItemCategory.fromString(category));
-        String location = SimpleJson.str(body, "location");
-        if (!location.isBlank()) item.setLocation(CampusLocation.fromString(location));
+        item.setLocation(nextLocation);
         if (body.containsKey("locationDetail")) item.setLocationDetail(SimpleJson.str(body, "locationDetail").trim());
         if (body.containsKey("brand")) item.setBrand(SimpleJson.str(body, "brand"));
         if (body.containsKey("color")) item.setColor(SimpleJson.str(body, "color"));
@@ -148,7 +228,10 @@ public class ItemService {
             lost.setRewardNote(SimpleJson.str(body, "rewardNote"));
         }
 
-        return itemRepo.save(item);
+        Item saved = itemRepo.save(item);
+        if (!java.util.Objects.equals(previousMatch, matchingService.partnerId(saved)))
+            matchingService.notifyMatch(saved, notificationService);
+        return saved;
     }
 
     private void validateEventDate(String eventDate) {
