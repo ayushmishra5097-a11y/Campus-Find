@@ -191,7 +191,7 @@
           <article class="step-card">
             <div class="step-num">1</div>
             <h3>Create your account</h3>
-            <p>Enter the code we email you, then add your college details. Upload your college ID for the Super Admin to review.</p>
+            <p>Enter the code we email you, then add your college details. Upload your college ID for an admin to review.</p>
           </article>
           <article class="step-card">
             <div class="step-num">2</div>
@@ -219,7 +219,7 @@
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
             </div>
             <h3>Email OTP Verification</h3>
-            <p>An email code lets you register and report items. The Super Admin verifies your student status before you can submit or review claims.</p>
+            <p>An email code lets you register and report items. An admin checks your college ID before you can submit or review claims. Only the Super Admin can verify you without an ID.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon fi-teal">
@@ -402,13 +402,14 @@
     <section id="tab-users" role="tabpanel" class="tab-panel" aria-labelledby="tabBtnUsers">
       <div class="section-intro">
         <h2>User management</h2>
-        <p>Only you, the Super Admin, can verify students and change admin access. Search by name, email, roll number or department. Select a person to review their details.</p>
+        <p>Admins can review college IDs. Only the Super Admin can approve without an ID or change admin roles. Search by name, email, roll number or department. Select a person to review their details.</p>
       </div>
       <div class="panel-box directory">
         <div class="directory-tools">
           <input type="search" class="input" id="accountSearch" aria-label="Search users by name, email, roll number or department" placeholder="Search users…" />
           <select id="accountFilter" class="input" aria-label="Filter users">
             <option value="ALL">All users</option>
+            <option value="ID_REVIEW">IDs to review</option>
             <option value="PENDING_REVIEW">Pending review</option>
             <option value="MISSING">Missing ID or roll</option>
             <option value="VERIFIED">Verified students</option>
